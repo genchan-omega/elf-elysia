@@ -1,0 +1,32 @@
+# AGENTS.md
+
+このリポジトリで作業するAI（Antigravity のエージェント、Claude Code、Codex など）向けの規則。
+
+## 前提
+
+- 個人用の Discord bot。外部に公開しない。収集データ・音声モデル・生成音声を再配布する機能を作らない。
+- Python 3.12 と uv を使う。依存の追加は `uv add`、任意機能は `[project.optional-dependencies]` に置く。
+- `google-antigravity` は 0.1 系（Alpha）である。SDK の型や引数を推測で書かず、`.venv/lib/python3.12/site-packages/google/antigravity/` の実装を確認してから使う。
+
+## 守ること
+
+- 秘密情報（Discord トークン、Gemini API キー、Webhook URL、TTS トークン）をコード・設定例・ログに書かない。`.env`（ローカル）と `/etc/elf-elysia/*.env`（サーバー）だけに置く。
+- `engine.py` の安全設定（組み込みツールを全て無効、`policy.deny_all()`）を緩めない。ツールを追加する場合は、そのツールだけを `policy.allow("名前")` で許可し、Discord の入力から危険な操作ができないことを確認する。
+- `config/persona.yaml` と `data/style/` に、ゲームの台詞を大量に書き写さない。台詞の実例は収集パイプラインの出力（`data/`、Git 管理外）に置く。
+- 文章は日本語で書く。比喩を使わず、言葉どおりの意味で書く。
+
+## 変更後の確認
+
+```bash
+uv run ruff check src tests
+```
+
+```bash
+uv run ruff format src tests
+```
+
+```bash
+uv run pytest
+```
+
+Discord・Gemini API・GPU を使う部分は、テストで偽の実装に差し替えている（`tests/test_engine.py` など）。実際の API で確認した場合は、何を確認したかを報告に書く。

@@ -1,0 +1,34 @@
+# elf-elysia の Discord bot を常に動かし続けるための systemd ユニット（ひな形）。
+# @USER@ などは install_pi.sh が置き換えて /etc/systemd/system/elf-bot.service に置く。
+# oniya-bot と同じ形にしている（ホームに git clone したフォルダで、ふだん使うユーザーとして動かす）。
+#
+#   状態を見る:   systemctl status elf-bot
+#   ログを見る:   journalctl -u elf-bot -f
+#   再起動:       sudo systemctl restart elf-bot
+[Unit]
+Description=elf-elysia (Discord bot)
+OnFailure=elf-notify@%n.service
+Wants=network-online.target
+After=network-online.target
+# 起動に失敗し続ける場合（トークンの誤りなど）は、10分に10回までで諦める
+StartLimitIntervalSec=600
+StartLimitBurst=10
+
+[Service]
+Type=simple
+User=@USER@
+WorkingDirectory=@DIR@
+# .env はリポジトリのフォルダのものを読む。データは @DIR@/data に置く
+Environment=PATH=@HOME@/.local/bin:/usr/local/bin:/usr/bin:/bin
+Environment=PYTHONUNBUFFERED=1
+ExecStart=@UV@ run --frozen --no-dev elf-bot
+# /update で更新すると bot は自分で終了する。always なので、正常に終了しても新しいコードで起動し直す
+Restart=always
+RestartSec=5
+# Raspberry Pi 3（メモリ1GB）では oniya-bot（上限500MB）と同居する。
+# Python 本体と Antigravity のハーネス（会話1つで約120MB）で 300MB 前後を見込み、上限を450MBにする
+MemoryHigh=380M
+MemoryMax=450M
+
+[Install]
+WantedBy=multi-user.target

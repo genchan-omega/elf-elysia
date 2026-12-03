@@ -1,0 +1,217 @@
+# elf-elysia
+
+崩壊3rdの武装人形「妖精エリ」（英名 Elf Elysia。エリシアを原型にした人形）の口調で話す、個人用のマルチモーダルDiscord botのプロトタイプ。
+
+- LLM: [Google Antigravity SDK](https://antigravity.google/docs/sdk/overview/)（`google-antigravity`、Gemini API）
+- 常時起動の仲介サーバー: Raspberry Pi 3（64bit OS、メモリ1GB。systemd のユニットを役割ごとに分ける）
+- 録画の解析（文字起こし・話者判定・頻度解析）: Mac。ユーザーが自分でプレイして録画した動画を使う
+- 音声合成の学習: GPUサーバー（推論の置き場所は未定。[docs/roadmap.md](docs/roadmap.md) の段階4を参照）
+- 入力: 文字、画像、ボイスメッセージ（音声）、動画、PDF
+- 出力: 文字、ボイスチャンネルでの読み上げ（音声合成サーバーを用意した場合）
+
+外部に公開しない、個人利用のためのbotである。収集したデータ・音声モデルも再配布しない。
+
+ボトルネックの一覧は [docs/bottlenecks.md](docs/bottlenecks.md)、今後の進め方は [docs/roadmap.md](docs/roadmap.md) にまとめた。
+
+## 構成
+
+```text
+             Discord
+                │（Gateway: ラズパイから外向きに接続。ポート開放は不要）
+┌───────────────▼──────────────────────────────┐
+│ Raspberry Pi 3（64bit OS, 1GB）               │
+│  elf-bot.service        Discord bot 本体      │──── Gemini API（Antigravity SDK 経由）
+│  elf-notify@.service    失敗時に Discord 通知  │
+└───────▲───────────────────────┬──────────────┘
+        │ push_style.sh          │ HTTP /tts（読み上げ。使う場合のみ）
+        │（style_stats.json,     │
+        │  fewshot.jsonl）       ▼
+┌───────┴──────────────┐  ┌──────────────────────────────┐
+│ Mac                   │  │ 音声合成の推論（GPU サーバー │
+│  録画 → 文字起こし →   │  │ または Mac。未定）           │
+│  話者判定 → 頻度解析 → │  │  elf-tts.service（中継）     │
+│  例文選定 → 学習データ │  └──────────────────────────────┘
+└───────┬──────────────┘
+        │ 学習データ（wavs/, esd.list）を手動で送る
+┌───────▼──────────────┐
+│ GPU サーバー（学習）   │
+└──────────────────────┘
+```
+
+### ディレクトリ
+
+| パス | 内容 |
+| --- | --- |
+| `src/elf_elysia/bot/` | Discord の受信・送信、スラッシュコマンド、ボイスチャンネル再生 |
+| `src/elf_elysia/engine.py` | Antigravity SDK の会話管理（チャンネルごとの会話、保存と再開、同時数の上限） |
+| `src/elf_elysia/persona.py` | `config/persona.yaml` と解析結果から system instructions を組み立てる |
+| `src/elf_elysia/usage.py` | トークン使用量の記録、1日・1か月の推定費用の上限 |
+| `src/elf_elysia/corpus/` | 話し言葉の取得・文字起こし・話者判定・頻度解析・例文選定・学習データ書き出し |
+| `src/elf_elysia/tts/` | 音声合成の中継サーバーと、そのクライアント |
+| `config/persona.yaml` | 人物像・口調の規則・仮の例文（手書き） |
+| `config/sources.yaml` | 話し言葉の取得元 |
+| `deploy/systemd/pi/`, `deploy/systemd/gpu/` | systemd のユニット |
+| `deploy/scripts/` | ラズパイへの配置、導入、解析結果の送信、失敗通知 |
+
+### 会話の扱い
+
+- チャンネル（DMはユーザー）ごとに1つの会話を持つ。会話は SDK のセッション保存（`save_dir` と `conversation_id`）で保存し、bot を再起動しても続きから話せる。
+- 同時に開く会話は `ELF_MAX_AGENTS`（既定1。Raspberry Pi 3 のメモリ1GBに合わせた値）まで。1会話につき SDK のハーネス（Go製の実行ファイル）が1プロセス動き、macOS arm64 では約116MBを使った。古い会話から閉じ、次に話しかけられたら保存から再開する。
+- 履歴が `ELF_COMPACTION_TOKENS`（既定16,000）を超えると SDK が要約して縮める。1回の呼び出しの入力トークン数の上限を決める値である。
+- SDK の組み込みツール（ファイル操作・コマンド実行・Web検索など）は全て無効にし、ポリシーでも全ツールの呼び出しを拒否している。
+- `data/style/` の解析結果や `config/persona.yaml` を更新すると、次の発言から新しい設定で会話を開き直す（履歴は引き継ぐ）。
+
+## 使い方（Mac で試す）
+
+### 1. 準備
+
+無料枠で始める場合の詳しい手順（プロジェクトとAPIキーの作成から Discord での会話まで）は [docs/setup_free_tier.md](docs/setup_free_tier.md) にまとめた。
+
+1. [Discord Developer Portal](https://discord.com/developers/applications) でアプリケーションを作り、Bot のトークンを発行する。
+2. Bot の設定で **Message Content Intent** を有効にする。
+3. OAuth2 の URL Generator で `bot` と `applications.commands` を選び、権限は「メッセージを送信」「メッセージ履歴を読む」「添付ファイル」「接続」「発言」を付けて、自分だけのサーバーに招待する。
+4. [Google AI Studio](https://aistudio.google.com/) で Gemini API キーを作る。無料枠の利用規約ではデータの扱いが有料枠と異なるため、規約を確認したうえで有料枠を推奨する。
+5. 有料枠は前払い（Prepay）にし、毎月決まった額（例: $10）だけ入金する。残高が0になると API が止まる（HTTP 402）ため、それ以上は請求されない。AI Studio の Spend ページでプロジェクトの月の上限も設定する。bot 側でも `ELF_MONTHLY_BUDGET_USD` で同じ額を上限にする。
+
+### 2. 設定
+
+```bash
+cp .env.example .env
+```
+
+`.env` に `ELF_DISCORD_TOKEN`、`GEMINI_API_KEY`、`ELF_ALLOWED_USER_IDS`（自分のDiscordユーザーID）を入れる。
+
+### 3. 動作確認
+
+```bash
+uv sync
+```
+
+```bash
+uv run elf-bot --check
+```
+
+`--check` は API を呼ばずに、設定と system instructions を表示する。
+
+```bash
+uv run elf-bot --cli
+```
+
+`--cli` は Discord を使わずに端末で会話する（Gemini API を呼ぶ）。
+
+```bash
+uv run elf-bot
+```
+
+Discord bot として起動する。bot にメンションするか、DM を送るか、`ELF_CHANNEL_IDS` のチャンネルで話しかける。
+
+### スラッシュコマンド
+
+| コマンド | 内容 |
+| --- | --- |
+| `/elf reset` | このチャンネルの会話履歴を消す |
+| `/elf usage` | 今日と今月のトークン使用量と推定費用 |
+| `/elf join` / `/elf leave` | ボイスチャンネルに入る / 出る（`ELF_TTS_URL` が必要） |
+| `/elf speak enabled:true/false` | 返事の自動読み上げを切り替える |
+| `/elf say text:...` | 指定した文を読み上げる（音声合成の確認用） |
+| `/elf prompt` | 現在の system instructions の先頭を表示する |
+
+## 話し言葉の収集と解析
+
+```bash
+uv sync --extra collect --extra nlp
+```
+
+手作業で集めた台詞（1行1台詞）がある場合:
+
+```bash
+uv run elf-corpus import-lines lines.txt --source manual
+```
+
+```bash
+uv run elf-corpus analyze
+```
+
+```bash
+uv run elf-corpus fewshot -n 40
+```
+
+`data/style/style_stats.json`（語尾・一人称・記号などの頻度）と `data/style/fewshot.jsonl`（例文）ができ、bot は次の発言からこれを使う。
+
+録画から集める手順（Mac で行う。`uv sync --extra collect --extra nlp --extra asr --extra speaker` が必要）:
+
+1. ゲームの設定で BGM と効果音の音量を0にし、ボイスだけを出して録画する（声の分離を省けて、精度も上がる）。
+2. 録画ファイルを `data/recordings/` に置く。
+3. `data/corpus/reference/` に、妖精エリだけが話している区間の音声を数本（合計1分程度）置く（話者判定の基準になる）。
+4. `uv run elf-corpus fetch` で取り込む（複製せず、リンクを張る）。
+5. `uv run elf-corpus run-all --skip-separate --device cpu` で、文字起こし → 話者判定 → 頻度解析 → 例文選定を順に行う。BGM が入った録画は `--skip-separate` を外す。
+6. `uv run elf-corpus status` で各段階の件数を確認する。
+7. `deploy/scripts/push_style.sh <ユーザー>@<ラズパイ>` で解析結果をラズパイへ送る。bot は再起動なしで次の発言から使う。
+8. 音声合成を学習する場合は、`uv run elf-corpus export-tts` で学習データ（`wavs/` と `esd.list`）を書き出し、GPUサーバーへ送る。
+
+取得元の利用規約と権利については [docs/bottlenecks.md の「権利・規約」](docs/bottlenecks.md#g-権利規約) を先に読む。
+
+## ラズパイへの配置と更新
+
+oniya-bot と同じ形にしている。ラズパイのホームに GitHub から取得したフォルダ（`~/elf-elysia`）を置き、ふだん使うユーザーとして systemd で動かす。更新は Discord の `/update` で行う。
+
+前提: 64bit の OS（`uname -m` が `aarch64`）。`google-antigravity` には32bit ARM用の配布物が無い。Raspberry Pi 3（メモリ1GB）では `ELF_MAX_AGENTS=1` のまま使い、swap（zram）を有効にしておく。
+
+### 初回
+
+ラズパイに ssh で入り、次を実行する（リポジトリを非公開にした場合は、先に読み取り専用の鍵（deploy key）を登録しておく）。
+
+```bash
+git clone <リポジトリのURL> ~/elf-elysia
+```
+
+```bash
+cd ~/elf-elysia && sudo ./deploy/scripts/install_pi.sh
+```
+
+導入スクリプトは次を行う。何度実行してもよい。
+
+1. ffmpeg が無ければ入れる。
+2. uv が無ければ、ふだん使うユーザーに入れる。
+3. `uv sync --frozen --no-dev` で依存を入れる（解析用の追加分は入れない）。
+4. `~/elf-elysia/.env` が無ければ `.env.example` から作る（権限 600）。
+5. `deploy/systemd/pi/` のユニット（`elf-bot.service`、`elf-notify@.service`）を、ユーザー名とフォルダを埋めて登録し、起動する。
+
+`.env` には Mac と同じ値を入れる。データ（会話の保存、使用量）は `~/elf-elysia/data/` に置かれる。
+
+```bash
+journalctl -u elf-bot -f
+```
+
+### 更新（`/update`）
+
+1. Mac で変更を commit し、GitHub の `main` に push する。
+2. Discord で `/update` を実行する（使えるのは Discord のアプリの持ち主と `ELF_ADMIN_USER_IDS` の人だけ）。
+3. bot が次を順に行う。どこかで失敗したら元のコミットに戻し、古いコードのまま動き続ける。
+   1. `git fetch` で GitHub の最新を取得する。
+   2. ラズパイ側に手で変更したファイルが無いことを確かめ、`git merge --ff-only` で最新にする。
+   3. `uv sync --frozen --no-dev` で依存をそろえる。
+   4. 新しいコードを読み込めるか（import できるか）を別のプロセスで確かめる。
+4. 成功したら bot が自分で終了し、systemd（`Restart=always`）が新しいコードで起動し直す。戻ったら、`/update` を打った人にだけ見える返事で知らせる。
+
+最新のときも再起動したい場合は `/update restart:True`。解析結果（`data/style/`）は Git に入れないので、`deploy/scripts/push_style.sh` で送る。
+
+## 音声合成（学習と推論）
+
+1. 学習は GPU サーバーで、GPT-SoVITS または Style-Bert-VITS2 のリポジトリの手順で行う。
+2. 推論（読み上げ）を動かすマシンに、このリポジトリを置き、`deploy/env/tts.env.example` を `/etc/elf-elysia/tts.env` にコピーして値を入れる。
+3. `deploy/systemd/gpu/` のユニットを `/etc/systemd/system/` に置き、`elf-tts.service` を有効にする。合成エンジン本体は別に動かす。
+
+音声合成のモデルができるまでは `ELF_TTS_BACKEND=dummy` でビープ音を返し、配線だけを確認できる。
+
+## テスト
+
+```bash
+uv run pytest
+```
+
+Discord・Gemini API・GPU を使わずに、会話管理（偽のAgent）、プロンプトの組み立て、頻度解析、例文選定、話者判定の判定処理、音声合成サーバーとクライアントの通信を確認する。
+
+## 開発環境
+
+Antigravity（IDE）・Claude Code・Codex のどれで作業しても同じ規則になるよう、作業規則を [AGENTS.md](AGENTS.md) にまとめた。

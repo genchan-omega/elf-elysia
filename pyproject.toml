@@ -1,0 +1,54 @@
+[project]
+name = "elf-elysia"
+version = "0.1.0"
+description = "崩壊3rdの武装人形「妖精エリ」の口調で話す、個人用のマルチモーダルDiscord bot（Antigravity SDK使用）"
+readme = "README.md"
+authors = [
+    { name = "genchan_omega", email = "106954010+genchan-omega@users.noreply.github.com" }
+]
+# google-antigravity 0.1.24 の対応範囲が 3.10〜3.13 のため 3.12 に固定する
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "discord-py[voice]>=2.7",
+    "google-antigravity>=0.1.24",
+    "pydantic>=2",
+    "pydantic-settings>=2",
+    "pyyaml>=6",
+]
+
+[project.optional-dependencies]
+# 話し言葉の自動取得（ラズパイでも動く）
+collect = ["yt-dlp>=2025.1"]
+# 日本語形態素解析。無い場合は文字列ベースの簡易解析で動く
+nlp = ["fugashi>=1.3", "unidic-lite>=1.0"]
+# 文字起こし（GPUサーバー向け）
+asr = ["faster-whisper>=1.1"]
+# 話者判定（GPUサーバー向け）
+speaker = ["speechbrain>=1.0", "torchaudio>=2.4"]
+
+[project.scripts]
+elf-bot = "elf_elysia.bot.main:main"
+elf-corpus = "elf_elysia.corpus.cli:main"
+elf-tts-server = "elf_elysia.tts.server:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "ruff>=0.8",
+]
+
+[build-system]
+requires = ["uv_build>=0.13.12,<0.14.0"]
+build-backend = "uv_build"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+# 日本語の全角文字は幅2で数えられるため、行の長さは formatter に任せる
+ignore = ["E501"]

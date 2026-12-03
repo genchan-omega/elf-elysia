@@ -1,0 +1,18 @@
+# 話し言葉の取得元。elf-corpus fetch が上から順に処理する。
+#
+# 主な取得元は、ユーザーが自分でプレイして録画した崩壊3rdの動画。
+# 録画ファイル（mp4 / mkv / mov / m4a / wav など）を data/recordings/ に置き、Mac で
+#   uv run elf-corpus fetch && uv run elf-corpus run-all --skip-separate
+# を実行する（録画時に BGM と効果音の音量を0にした場合は --skip-separate で声の分離を省く）。
+#
+# kind:
+#   local : 録画を置いたフォルダ。相対パスはリポジトリの最上位からの位置
+#   ytdlp : yt-dlp で取得できるURL。動画サイトの規約で禁止されている場合があるため、使わない前提
+#
+# 取得したデータは個人利用に限り、再配布しない。
+
+sources:
+  - id: own_recordings
+    kind: local
+    path: data/recordings
+    enabled: true

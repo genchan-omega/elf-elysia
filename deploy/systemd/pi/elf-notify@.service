@@ -1,0 +1,10 @@
+# elf-bot が失敗したときに Discord へ通知する（OnFailure=elf-notify@%n.service で呼ぶ）。
+# @USER@ などは install_pi.sh が置き換える。通知先は .env の ELF_ALERT_WEBHOOK_URL（未設定なら何もしない）
+[Unit]
+Description=elf-elysia failure notification for %i
+
+[Service]
+Type=oneshot
+User=@USER@
+EnvironmentFile=-@DIR@/.env
+ExecStart=@DIR@/deploy/scripts/notify.sh %i

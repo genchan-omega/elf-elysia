@@ -1,0 +1,8 @@
+# 他のユニットが失敗したときに Discord へ通知する（OnFailure=elf-notify@%n.service で呼ぶ）
+[Unit]
+Description=elf-elysia failure notification for %i
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/elf-elysia/tts.env
+ExecStart=/opt/elf-elysia/deploy/scripts/notify.sh %i

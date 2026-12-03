@@ -1,0 +1,25 @@
+# GPU サーバー: 音声合成の中継サーバー（elf-tts-server）
+# 実際の合成エンジン（GPT-SoVITS の api_v2.py または Style-Bert-VITS2 の server_fastapi.py）は
+# 別のユニットとして同じマシンで動かし、ELF_TTS_UPSTREAM_URL で指定する。
+#
+# 待ち受けは Tailscale のアドレスだけにする（ELF_TTS_HOST=100.x.y.z）。0.0.0.0 にしない。
+[Unit]
+Description=elf-elysia TTS relay server
+OnFailure=elf-notify@%n.service
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=simple
+User=elf
+WorkingDirectory=/opt/elf-elysia
+EnvironmentFile=/etc/elf-elysia/tts.env
+ExecStart=/opt/elf-elysia/.venv/bin/elf-tts-server
+Restart=on-failure
+RestartSec=10
+NoNewPrivileges=yes
+ProtectSystem=strict
+PrivateTmp=yes
+
+[Install]
+WantedBy=multi-user.target

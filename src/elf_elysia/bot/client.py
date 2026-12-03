@@ -1,0 +1,434 @@
+"""Discord の受信・送信とスラッシュコマンド。"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import time
+from typing import Any
+
+import aiohttp
+import discord
+from discord import app_commands
+
+from elf_elysia import updater
+from elf_elysia.bot.content import (
+    AttachmentInfo,
+    build_header,
+    decide_attachment,
+    to_sdk_content,
+)
+from elf_elysia.bot.voice import VoiceManager
+from elf_elysia.config import Settings
+from elf_elysia.engine import (
+    BudgetExceeded,
+    ChatEngine,
+    is_overloaded,
+    is_payment_required,
+    is_rate_limited,
+)
+from elf_elysia.persona import PersonaStore
+from elf_elysia.text import normalize_for_tts, split_message, strip_bot_mention
+from elf_elysia.tts.client import TTSClient, TTSUnavailable
+
+log = logging.getLogger(__name__)
+
+BUDGET_MESSAGE = (
+    "ごめんなさい、今日はおしゃべりの上限に達しちゃったみたい。また明日、続きを聞かせてね♪"
+)
+MONTHLY_BUDGET_MESSAGE = "ごめんなさい、今月のおしゃべりの分はもう使い切っちゃったみたい。来月また、たくさんお話ししましょ♪"
+BUSY_MESSAGE = "いま向こう側がとっても混んでるみたい。少し時間をおいて、もう一度話しかけてくれる？"
+RATE_LIMIT_MESSAGE = (
+    "ちょっとおしゃべりしすぎちゃったみたい。1分くらい休んでから、また話しかけてね♪"
+)
+ERROR_MESSAGE = "あら…ちょっと調子が悪いみたい。少し時間をおいて、もう一度話しかけてくれる？"
+
+
+def conversation_key(message: discord.Message) -> str:
+    if message.guild is None:
+        return f"dm-{message.author.id}"
+    return f"ch-{message.channel.id}"
+
+
+class ElfBot(discord.Client):
+    def __init__(
+        self,
+        settings: Settings,
+        engine: ChatEngine,
+        persona: PersonaStore,
+        tts: TTSClient | None,
+    ):
+        intents = discord.Intents.default()
+        intents.message_content = True  # Developer Portal でも有効化が必要
+        intents.voice_states = True
+        super().__init__(intents=intents)
+        self.settings = settings
+        self.engine = engine
+        self.persona = persona
+        self.tts = tts
+        self.voice = VoiceManager()
+        self.tree = app_commands.CommandTree(self)
+        self.update_lock = asyncio.Lock()  # /update を同時に2つ動かさない
+        self.restart_requested = False  # /update で更新したら、終了後に起動し直す
+        self._register_commands()
+
+    # ------------------------------------------------------------------ 起動
+    async def setup_hook(self) -> None:
+        self.engine.start()
+        if self.settings.guilds:
+            for gid in self.settings.guilds:
+                guild = discord.Object(id=gid)
+                self.tree.copy_global_to(guild=guild)
+                await self.tree.sync(guild=guild)
+        else:
+            await self.tree.sync()
+
+    async def on_ready(self) -> None:
+        log.info("ログインした: %s (id=%s)", self.user, self.user.id if self.user else "?")
+        # /update で再起動したなら、/update を打った本人にだけ戻ってきたことを知らせる
+        note = updater.pop_restart_note(self.settings.restart_note)
+        if note:
+            await self._announce_back(note)
+
+    async def _announce_back(self, note: dict) -> None:
+        """/update の interaction のトークン（15分有効）で、本人にだけ見える返事を送る。"""
+        took = max(0, int(time.time()) - int(note.get("at", 0)))
+        if note.get("old") and note.get("new") and note["old"] != note["new"]:
+            text = f"ただいま、艦長♪ `{note['old']}` → `{note['new']}` で動いてるわ（再起動に{took}秒）"
+        else:
+            text = f"再起動して戻ってきたわ（{took}秒）"
+        app_id, token = note.get("application_id"), note.get("token")
+        if not (app_id and token):
+            return
+        url = f"https://discord.com/api/v10/webhooks/{int(app_id)}/{token}"
+        try:
+            timeout = aiohttp.ClientTimeout(total=15)
+            # flags=64 は「本人にだけ見える」
+            async with (
+                aiohttp.ClientSession(timeout=timeout) as s,
+                s.post(url, json={"content": text, "flags": 64}) as r,
+            ):
+                if r.status >= 300:
+                    log.warning("再起動の知らせを送れなかった: HTTP %s", r.status)
+        except (aiohttp.ClientError, TimeoutError):
+            log.exception("再起動の知らせを送れなかった")
+
+    async def close(self) -> None:
+        await self.voice.close()
+        await self.engine.close()
+        await super().close()
+
+    # ------------------------------------------------------------------ 権限
+    async def is_admin(self, user: discord.abc.User) -> bool:
+        """/update を使える人: ELF_ADMIN_USER_IDS の人と、Discord のアプリの持ち主（チームならそのメンバー）。"""
+        if user.id in self.settings.admin_users:
+            return True
+        app = await self.application_info()
+        if app.team:
+            return any(m.id == user.id for m in app.team.members)
+        return app.owner.id == user.id
+
+    def _is_allowed(self, user: discord.abc.User) -> bool:
+        allowed = self.settings.allowed_users
+        return not allowed or user.id in allowed
+
+    def _self_role_id(self, message: discord.Message) -> int | None:
+        """招待時に自動で作られる bot 用のロール（bot と同じ名前）の ID。"""
+        guild = message.guild
+        role = getattr(guild, "self_role", None) if guild is not None else None
+        return role.id if role is not None else None
+
+    def _mentions_me(self, message: discord.Message) -> bool:
+        if self.user in message.mentions:
+            return True
+        # 入力欄の候補から同名のロールを選ぶと、bot 本人ではなくロールへのメンションになる
+        role_id = self._self_role_id(message)
+        return role_id is not None and any(
+            r.id == role_id for r in getattr(message, "role_mentions", [])
+        )
+
+    def _should_respond(self, message: discord.Message) -> bool:
+        if message.author.bot or self.user is None:
+            return False
+        if not self._is_allowed(message.author):
+            log.info(
+                "許可されていないユーザーの発言を無視した (user_id=%s)。ELF_ALLOWED_USER_IDS を確認する",
+                message.author.id,
+            )
+            return False
+        if message.guild is None:
+            return True
+        if message.channel.id in self.settings.talk_channels:
+            return True
+        if self._mentions_me(message):
+            return True
+        ref = message.reference
+        if ref and isinstance(ref.resolved, discord.Message):
+            return ref.resolved.author.id == self.user.id
+        log.debug("メンションも返信も無いため無視した (channel=%s)", message.channel.id)
+        return False
+
+    # ------------------------------------------------------------------ 更新
+    async def handle_update(self, interaction: discord.Interaction, restart: bool = False) -> None:
+        if not await self.is_admin(interaction.user):
+            await interaction.response.send_message(
+                "このコマンドは bot の管理者だけが使えるの。", ephemeral=True
+            )
+            return
+        if self.update_lock.locked():
+            await interaction.response.send_message(
+                "いま更新中よ。終わるまで待っててね。", ephemeral=True
+            )
+            return
+        async with self.update_lock:
+            await interaction.response.send_message(
+                "GitHub から最新のコードを取ってくるわね…（Pi 3 だと数分かかることがあるの）",
+                ephemeral=True,
+            )
+            result = await updater.update()
+            lines = [f"**{result.message}**"]
+            if result.changed:
+                lines.append(f"`{result.old}` → `{result.new}`")
+                lines += [f"- {c}" for c in result.commits[:15]]
+                if len(result.commits) > 15:
+                    lines.append(f"…ほか {len(result.commits) - 15} 件")
+            if result.output:
+                lines.append(f"```\n{result.output}\n```")
+            restarting = result.ok and (result.changed or restart)
+            if restarting:
+                lines.append("再起動するわ。戻ったら、ここ（あなたにだけ見える返事）で知らせるね。")
+            log.info(
+                "/update by %s: %s %s→%s", interaction.user, result.message, result.old, result.new
+            )
+            for chunk in split_message("\n".join(lines)):
+                await interaction.followup.send(chunk, ephemeral=True)
+            if restarting:
+                # 戻ってきたら本人にだけ知らせるため、interaction のトークン（15分有効）を残す
+                updater.save_restart_note(
+                    self.settings.restart_note,
+                    application_id=interaction.application_id,
+                    token=interaction.token,
+                    old=result.old,
+                    new=result.new or result.old,
+                )
+                self.restart_requested = True
+                await self.close()
+
+    # ------------------------------------------------------------------ 受信
+    async def on_message(self, message: discord.Message) -> None:
+        if not self._should_respond(message):
+            return
+        assert self.user is not None
+        text = strip_bot_mention(message.content, self.user.id, self._self_role_id(message))
+        content, notes = await self._collect_attachments(message)
+        if not text and not content:
+            if notes:
+                await message.reply("、".join(notes) + "みたい。", mention_author=False)
+            return
+
+        is_voice = message.flags.voice
+        address = self.persona.address_for(message.author.id)
+        header = build_header(message.author.display_name, address, is_voice, notes)
+        quoted = self._quoted_text(message)
+        body = header + (f"\n[返信先の発言: {quoted}]" if quoted else "") + "\n" + (text or "")
+        parts: list[Any] = [body.strip(), *content]
+
+        key = conversation_key(message)
+        try:
+            async with message.channel.typing():
+                reply = await self.engine.reply(key, parts)
+        except BudgetExceeded as e:
+            text = MONTHLY_BUDGET_MESSAGE if e.period == "month" else BUDGET_MESSAGE
+            await message.reply(text, mention_author=False)
+            return
+        except Exception as e:
+            log.exception("応答の生成に失敗した (key=%s)", key)
+            if is_payment_required(e):
+                text = MONTHLY_BUDGET_MESSAGE
+            elif is_rate_limited(e):
+                text = RATE_LIMIT_MESSAGE
+            elif is_overloaded(e):
+                text = BUSY_MESSAGE
+            else:
+                text = ERROR_MESSAGE
+            await message.reply(text, mention_author=False)
+            return
+
+        if not reply.text:
+            reply.text = "……ふふっ、なんて言おうか迷っちゃった。もう一度聞かせて？"
+        for i, chunk in enumerate(split_message(reply.text)):
+            if i == 0:
+                await message.reply(chunk, mention_author=False)
+            else:
+                await message.channel.send(chunk)
+        log.info(
+            "応答した key=%s 入力=%d(キャッシュ%d) 出力=%d 推定$%.4f",
+            key,
+            reply.prompt_tokens,
+            reply.cached_tokens,
+            reply.output_tokens,
+            reply.estimated_usd,
+        )
+
+        if message.guild is not None:
+            gv = self.voice.get(message.guild.id)
+            if gv and gv.auto_speak:
+                asyncio.create_task(self._speak(message.guild.id, reply.text))
+
+    def _quoted_text(self, message: discord.Message) -> str | None:
+        ref = message.reference
+        if ref and isinstance(ref.resolved, discord.Message) and ref.resolved.content:
+            return ref.resolved.content[:300]
+        return None
+
+    async def _collect_attachments(self, message: discord.Message) -> tuple[list[Any], list[str]]:
+        content: list[Any] = []
+        notes: list[str] = []
+        max_bytes = int(self.settings.max_attachment_mb * 1024 * 1024)
+        for att in message.attachments[: self.settings.max_attachments]:
+            info = AttachmentInfo(
+                filename=att.filename,
+                content_type=att.content_type,
+                size=att.size,
+                is_voice_message=message.flags.voice,
+            )
+            decision = decide_attachment(info, max_bytes)
+            if not decision.accepted:
+                notes.append(decision.reason or f"{att.filename} は読めない")
+                continue
+            try:
+                data = await att.read()
+            except discord.HTTPException:
+                notes.append(f"{att.filename} の取得に失敗した")
+                continue
+            assert decision.mime_type is not None
+            content.append(to_sdk_content(data, decision.mime_type, att.filename))
+        if len(message.attachments) > self.settings.max_attachments:
+            notes.append(f"添付は先頭の{self.settings.max_attachments}件だけ読んだ")
+        return content, notes
+
+    # ------------------------------------------------------------------ 音声
+    async def _speak(self, guild_id: int, text: str) -> None:
+        if self.tts is None:
+            return
+        line = normalize_for_tts(text, self.settings.tts_max_chars)
+        if not line:
+            return
+        try:
+            audio = await self.tts.synthesize(line)
+        except TTSUnavailable as exc:
+            log.warning("音声合成を飛ばした: %s", exc)
+            return
+        self.voice.enqueue(guild_id, audio)
+
+    # ------------------------------------------------------------------ コマンド
+    def _register_commands(self) -> None:
+        group = app_commands.Group(name="elf", description="エリとの会話の操作")
+
+        @group.command(
+            name="reset", description="このチャンネルの会話履歴を消して、新しく話し始める"
+        )
+        async def reset(interaction: discord.Interaction) -> None:
+            if not self._is_allowed(interaction.user):
+                await interaction.response.send_message("権限がない", ephemeral=True)
+                return
+            key = (
+                f"dm-{interaction.user.id}"
+                if interaction.guild is None
+                else f"ch-{interaction.channel_id}"
+            )
+            await self.engine.reset(key)
+            await interaction.response.send_message("新しくお話ししましょ♪", ephemeral=True)
+
+        @group.command(name="usage", description="今日と今月のトークン使用量と推定費用")
+        async def usage(interaction: discord.Interaction) -> None:
+            u = self.engine.usage.get()
+            msg = (
+                f"{u.day}（日本時間）: 呼び出し {u.calls}回 / 入力 {u.prompt_tokens:,} tok"
+                f"（うちキャッシュ {u.cached_tokens:,}）/ 出力 {u.output_tokens:,} tok / "
+                f"推定 ${u.estimated_usd:.3f}（上限 ${self.settings.daily_budget_usd:.2f}）\n"
+                f"今月の推定: ${self.engine.usage.month_usd():.3f}"
+                f"（上限 ${self.settings.monthly_budget_usd:.2f}）\n"
+                f"開いている会話: {self.engine.open_conversations}"
+            )
+            await interaction.response.send_message(msg, ephemeral=True)
+
+        @group.command(
+            name="join", description="あなたがいるボイスチャンネルに入り、返事を読み上げる"
+        )
+        async def join(interaction: discord.Interaction) -> None:
+            if not self._is_allowed(interaction.user):
+                await interaction.response.send_message("権限がない", ephemeral=True)
+                return
+            member = interaction.user
+            state = getattr(member, "voice", None)
+            if not isinstance(member, discord.Member) or state is None or state.channel is None:
+                await interaction.response.send_message(
+                    "先にボイスチャンネルに入ってね", ephemeral=True
+                )
+                return
+            if self.tts is None:
+                await interaction.response.send_message(
+                    "音声合成サーバー（ELF_TTS_URL）が未設定です", ephemeral=True
+                )
+                return
+            await interaction.response.defer(ephemeral=True)
+            await self.voice.join(state.channel)
+            await interaction.followup.send(f"{state.channel.name} に入ったわ♪", ephemeral=True)
+
+        @group.command(name="leave", description="ボイスチャンネルから出る")
+        async def leave(interaction: discord.Interaction) -> None:
+            if interaction.guild is None:
+                await interaction.response.send_message("サーバー内で使ってね", ephemeral=True)
+                return
+            left = await self.voice.leave(interaction.guild.id)
+            await interaction.response.send_message(
+                "またね♪" if left else "ボイスチャンネルには入っていないわ", ephemeral=True
+            )
+
+        @group.command(name="speak", description="返事の自動読み上げを切り替える")
+        @app_commands.describe(enabled="読み上げるかどうか")
+        async def speak(interaction: discord.Interaction, enabled: bool) -> None:
+            gv = self.voice.get(interaction.guild.id) if interaction.guild else None
+            if gv is None:
+                await interaction.response.send_message("先に /elf join してね", ephemeral=True)
+                return
+            gv.auto_speak = enabled
+            await interaction.response.send_message(
+                f"読み上げを{'オン' if enabled else 'オフ'}にしたわ", ephemeral=True
+            )
+
+        @group.command(
+            name="say", description="指定した文をエリの声で読み上げる（音声合成の確認用）"
+        )
+        async def say(interaction: discord.Interaction, text: str) -> None:
+            if not self._is_allowed(interaction.user) or interaction.guild is None:
+                await interaction.response.send_message("使えません", ephemeral=True)
+                return
+            if self.voice.get(interaction.guild.id) is None or self.tts is None:
+                await interaction.response.send_message("先に /elf join してね", ephemeral=True)
+                return
+            await interaction.response.send_message("読み上げるわね", ephemeral=True)
+            await self._speak(interaction.guild.id, text)
+
+        @group.command(name="prompt", description="現在の system instructions の要約（確認用）")
+        async def prompt(interaction: discord.Interaction) -> None:
+            if not self._is_allowed(interaction.user):
+                await interaction.response.send_message("権限がない", ephemeral=True)
+                return
+            sp = self.persona.system_prompt
+            head = sp[:1500] + ("\n…（省略）" if len(sp) > 1500 else "")
+            await interaction.response.send_message(
+                f"hash={self.persona.prompt_hash} / {len(sp)}文字\n```\n{head}\n```",
+                ephemeral=True,
+            )
+
+        self.tree.add_command(group)
+
+        @self.tree.command(
+            name="update",
+            description="GitHub の最新のコードに更新して、bot を再起動する（管理者のみ）",
+        )
+        @app_commands.describe(restart="最新のときも再起動する")
+        async def update_command(interaction: discord.Interaction, restart: bool = False) -> None:
+            await self.handle_update(interaction, restart)
