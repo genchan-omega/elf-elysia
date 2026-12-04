@@ -65,6 +65,7 @@
   - 画像・音声などの中身は送ったその回だけモデルに渡し、履歴には「[画像: a.png]」のような文字だけを残す。過去の画像を毎回送り直さないため、入力トークンが増えにくい。その代わり、後の発言で同じ画像を見直すことはできない。
   - 直前の入力が `ELF_COMPACTION_TOKENS`（既定16,000）を超えたら、直近の数往復を残して古い発言を要約し、system instructions の末尾に付ける。
   - 混雑（503 など）のときは待って再試行し、それでも失敗したら `ELF_FALLBACK_MODELS` のモデルを順に試す。回数制限（429）は再試行しない。
+  - 思考の量（thinking level）は、`ELF_THINKING_LEVEL=auto`（既定）ならメッセージごとに決める。短いあいさつは minimal、雑談は low、添付や相談は medium、計算・コード・理由の説明・長文は high（`ELF_THINKING_MAX` が上限）。規則は `src/elf_elysia/thinking.py`。モデルが受け付けない値は近い値に寄せる（flash-lite 系は xhigh 不可、hydrogen は minimal 不可）。
   - モデルにツール（関数呼び出し）は渡さない。
 - Antigravity 版（`ELF_BACKEND=antigravity`）: 会話の保存・要約・再試行を SDK とハーネスが行う。1会話につきハーネスが1プロセス動く（macOS arm64 で約116MB）。組み込みツールは全て無効にし、ポリシーでも拒否している。
 - 同時に開く会話は `ELF_MAX_AGENTS`（既定1）まで。古い会話から閉じ、次に話しかけられたら保存から再開する。

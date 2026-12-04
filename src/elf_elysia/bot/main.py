@@ -42,7 +42,7 @@ def run_check(settings: Settings) -> int:
     print(f"backend          : {settings.backend}")
     print(f"model            : {settings.model or '(既定)'}")
     print(f"fallback models  : {', '.join(settings.fallback_model_list) or '(なし)'}")
-    print(f"thinking_level   : {settings.thinking_level}")
+    print(f"thinking_level   : {settings.thinking_level}（上限 {settings.thinking_max}）")
     print(f"persona          : {settings.persona_path}")
     print(f"style_dir        : {settings.resolved_style_dir}")
     print(f"data_dir         : {settings.data_dir}")

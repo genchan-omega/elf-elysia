@@ -28,6 +28,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from elf_elysia import thinking
 from elf_elysia.bot.content import MediaPart
 from elf_elysia.config import Settings
 
@@ -164,6 +165,7 @@ class _Usage:
     cached_content_token_count: int = 0
     candidates_token_count: int = 0
     thoughts_token_count: int = 0
+    thinking_level: str = ""
 
     def add(self, meta: Any) -> None:
         if meta is None:
@@ -227,7 +229,11 @@ class GenAIConversation:
         ]
         contents.append(types.Content(role="user", parts=request_parts))
 
-        response = await f.generate(contents, self._system_instruction())
+        has_media = any(isinstance(i, MediaPart) for i in items)
+        decision = f.decide_level("\n".join(saved_text), has_media)
+        log.info("思考の量: %s（%s）", decision.level, decision.reason)
+        response = await f.generate(contents, self._system_instruction(), decision.level)
+        usage.thinking_level = decision.level
         usage.add(response.usage_metadata)
         text = (response.text or "").strip()
 
@@ -267,6 +273,7 @@ class GenAIConversation:
             response = await f.generate(
                 [types.Content(role="user", parts=[types.Part.from_text(text=body)])],
                 SUMMARY_INSTRUCTION,
+                "low",
             )
         except Exception:
             log.exception("会話 %s の要約に失敗した。要約せずに続ける", self.conv_id)
@@ -307,22 +314,39 @@ class GenAIFactory:
             self.store.clear(conversation_id)
         return GenAIConversation(self, conversation_id, system_prompt)
 
-    def _config(self, system_instruction: str) -> Any:
+    def decide_level(self, text: str, has_media: bool) -> thinking.Decision:
+        """思考の量を決める。ELF_THINKING_LEVEL が auto なら内容で決め、それ以外は固定値を使う。"""
+        fixed = (self.settings.thinking_level or "").strip().lower()
+        if fixed and fixed != "auto":
+            return thinking.Decision(fixed, "固定")
+        decision = thinking.choose(text, has_media)
+        capped = thinking.cap(decision.level, (self.settings.thinking_max or "").strip().lower())
+        if capped != decision.level:
+            return thinking.Decision(capped, f"{decision.reason}（上限 {capped}）")
+        return decision
+
+    def _config(self, system_instruction: str, level: str | None) -> Any:
         from google.genai import types
 
-        level = (self.settings.thinking_level or "").strip().upper()
         return types.GenerateContentConfig(
             system_instruction=system_instruction,
             max_output_tokens=self.settings.max_output_tokens,
-            thinking_config=types.ThinkingConfig(thinking_level=level) if level else None,
+            thinking_config=(types.ThinkingConfig(thinking_level=level.upper()) if level else None),
         )
 
-    async def generate(self, contents: list[Any], system_instruction: str) -> Any:
-        """モデルを順に試す。各モデルで混雑などのときは待って再試行する。"""
-        config = self._config(system_instruction)
+    async def generate(
+        self, contents: list[Any], system_instruction: str, level: str | None = None
+    ) -> Any:
+        """モデルを順に試す。各モデルで混雑などのときは待って再試行する。
+
+        level はモデルごとに受け付ける値へ寄せる。それでも「この思考の量は使えない」と
+        言われた場合（一覧に無いモデルなど）は、思考の量を指定せずに送り直す。
+        """
         per_try = max(self.settings.response_timeout_seconds / 3, 15.0)
         last: BaseException | None = None
         for model in self.models:
+            model_level = thinking.for_model(level, model) if level else None
+            config = self._config(system_instruction, model_level)
             for delay in RETRY_DELAYS:
                 if delay:
                     await asyncio.sleep(delay)
@@ -335,12 +359,24 @@ class GenAIFactory:
                     )
                 except Exception as e:
                     last = e
+                    if model_level and _unsupported_thinking(e):
+                        log.warning(
+                            "%s は思考の量 %s を使えない。指定せずに送る", model, model_level
+                        )
+                        model_level = None
+                        config = self._config(system_instruction, None)
+                        continue
                     if not is_retryable(e):
                         raise
                     log.warning("%s が一時的に失敗した（%s）。再試行する", model, _short(e))
             log.warning("%s をあきらめて次のモデルを試す", model)
         assert last is not None
         raise last
+
+
+def _unsupported_thinking(exc: BaseException) -> bool:
+    text = str(exc)
+    return "INVALID_ARGUMENT" in text and "hinking" in text
 
 
 def _short(exc: BaseException) -> str:

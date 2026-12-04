@@ -318,7 +318,10 @@ class AntigravityFactory:
         endpoint = GeminiAPIEndpoint(
             api_key=api_key,
             options=GeminiModelOptions(
-                thinking_level=ThinkingLevel(s.thinking_level),
+                # auto（内容で決める）は直接呼ぶ版だけの機能。Antigravity 版では low にする
+                thinking_level=ThinkingLevel(
+                    "low" if s.thinking_level in ("", "auto") else s.thinking_level
+                ),
                 max_output_tokens=s.max_output_tokens,
             ),
         )

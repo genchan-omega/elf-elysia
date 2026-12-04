@@ -149,3 +149,32 @@ def test_engine_with_genai_backend(settings):
         await engine.close()
 
     asyncio.run(run())
+
+
+def test_thinking_level_is_chosen_per_message_and_model(settings):
+    async def run():
+        settings.thinking_level = "auto"
+        settings.model = "gemini-4-hydrogen"
+        factory, models = make(settings)
+        conv = await factory("conv-5", "sys", True)
+        await (await conv.chat("[発言者: 艦長]\nおはよう")).text()
+        await (await conv.chat("[発言者: 艦長]\nなぜ空は青いの？")).text()
+        levels = [c.config.thinking_config.thinking_level for c in models.calls]
+        # おはよう → minimal だが hydrogen は minimal を使えないので LOW
+        assert [str(x).split(".")[-1] for x in levels] == ["LOW", "HIGH"]
+
+    asyncio.run(run())
+
+
+def test_unsupported_thinking_level_falls_back_to_none(settings):
+    async def run():
+        settings.thinking_level = "high"
+        settings.model = "gemini-9-unknown"
+        factory, models = make(settings)
+        models.fail = [FakeAPIError(400, "INVALID_ARGUMENT. Thinking level HIGH is not supported")]
+        conv = await factory("conv-6", "sys", True)
+        assert await (await conv.chat("やあ")).text() == "返事2"
+        assert models.calls[0].config.thinking_config is not None
+        assert models.calls[1].config.thinking_config is None
+
+    asyncio.run(run())

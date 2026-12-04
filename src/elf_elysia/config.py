@@ -67,7 +67,10 @@ class Settings(BaseSettings):
     # 混雑などで model が失敗したときに順に試す予備のモデル（カンマ区切り）
     fallback_models: str = ""
     # gemini-4-hydrogen は low / medium / high / xhigh（minimal は無い。2026-12-03 公式ページで確認）
-    thinking_level: str = "low"
+    # 思考の量。auto: メッセージの内容で毎回決める（backend=genai のみ）/ minimal・low・medium・high・xhigh: 固定
+    thinking_level: str = "auto"
+    # auto のときの上限（費用と待ち時間を抑えるため）
+    thinking_max: str = "high"
     max_output_tokens: int = 1024
     # 同時に保持する会話（チャンネル単位）。1会話につき SDK のハーネスが1つ動く（約120MB）。
     # Raspberry Pi 3（メモリ1GB）では 1 にする
