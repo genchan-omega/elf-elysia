@@ -16,7 +16,7 @@ from elf_elysia.bot.content import (
     AttachmentInfo,
     build_header,
     decide_attachment,
-    to_sdk_content,
+    to_media_part,
 )
 from elf_elysia.bot.voice import VoiceManager
 from elf_elysia.config import Settings
@@ -302,7 +302,7 @@ class ElfBot(discord.Client):
                 notes.append(f"{att.filename} の取得に失敗した")
                 continue
             assert decision.mime_type is not None
-            content.append(to_sdk_content(data, decision.mime_type, att.filename))
+            content.append(to_media_part(data, decision.mime_type, att.filename))
         if len(message.attachments) > self.settings.max_attachments:
             notes.append(f"添付は先頭の{self.settings.max_attachments}件だけ読んだ")
         return content, notes

@@ -60,7 +60,12 @@ class Settings(BaseSettings):
         default=None, validation_alias=AliasChoices("GEMINI_API_KEY", "ELF_GEMINI_API_KEY")
     )
     # None のときは SDK の既定モデルを使う
+    # 会話エンジン: genai（Gemini API を直接呼ぶ。Raspberry Pi 3 でも動く）
+    #              antigravity（Antigravity SDK。ハーネスが ARMv8.1 以上を要するため Pi 3 では動かない）
+    backend: str = "genai"
     model: str | None = None
+    # 混雑などで model が失敗したときに順に試す予備のモデル（カンマ区切り）
+    fallback_models: str = ""
     # gemini-4-hydrogen は low / medium / high / xhigh（minimal は無い。2026-12-03 公式ページで確認）
     thinking_level: str = "low"
     max_output_tokens: int = 1024
@@ -129,6 +134,15 @@ class Settings(BaseSettings):
     @property
     def agent_app_dir(self) -> Path:
         return self.data_dir / "agent"
+
+    @property
+    def fallback_model_list(self) -> list[str]:
+        return [m.strip() for m in self.fallback_models.split(",") if m.strip()]
+
+    @property
+    def history_db(self) -> Path:
+        """直接呼ぶ版（backend=genai）の会話履歴。"""
+        return self.data_dir / "state" / "history.sqlite3"
 
     @property
     def restart_note(self) -> Path:

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import mimetypes
 from dataclasses import dataclass
-from typing import Any
 
 # Gemini が受け付ける主な形式。ここに無い形式は送らずに理由を伝える
 SUPPORTED_PREFIXES = {
@@ -72,8 +71,14 @@ def build_header(author_name: str, address: str, is_voice: bool, notes: list[str
     return "\n".join(lines)
 
 
-def to_sdk_content(data: bytes, mime_type: str, filename: str) -> Any:
-    """SDK の Image / Audio / Video / Document に変換する。"""
-    from google.antigravity import from_bytes
+@dataclass(frozen=True)
+class MediaPart:
+    """添付ファイル1つ分。会話エンジンの種類（Antigravity / 直接呼ぶ版）に依存しない形で持つ。"""
 
-    return from_bytes(data, mime_type, description=filename)
+    data: bytes
+    mime_type: str
+    filename: str
+
+
+def to_media_part(data: bytes, mime_type: str, filename: str) -> MediaPart:
+    return MediaPart(data, mime_type, filename)

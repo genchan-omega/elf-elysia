@@ -1,4 +1,10 @@
-"""Antigravity SDK を使った会話エンジン。
+"""会話エンジン（チャンネルごとの会話の管理）。
+
+実際にモデルを呼ぶ部分は2種類あり、settings.backend で選ぶ。
+- genai: Gemini API を直接呼ぶ（genai_backend.py）。Raspberry Pi 3 でも動く。既定。
+- antigravity: Antigravity SDK（このファイルの AntigravityFactory）。ハーネスが ARMv8.1 以上を要する。
+
+以下は Antigravity を使う場合の説明。
 
 - Discord のチャンネル（DMを含む）ごとに1つの会話を持つ。
 - 会話は SDK のセッション保存機能（save_dir + conversation_id）で保存し、
@@ -110,7 +116,7 @@ class ChatEngine:
         self.settings = settings
         self.persona = persona
         self.usage = usage
-        self._factory = factory or AntigravityFactory(settings)
+        self._factory = factory or make_factory(settings)
         self._entries: dict[str, _Entry] = {}
         self._key_locks: dict[str, asyncio.Lock] = {}
         self._pool_lock = asyncio.Lock()
@@ -237,11 +243,36 @@ class ChatEngine:
                     await self._close_entry(key)
 
 
+def make_factory(settings: Settings) -> AgentFactory:
+    backend = (settings.backend or "genai").strip().lower()
+    if backend == "antigravity":
+        return AntigravityFactory(settings)
+    if backend == "genai":
+        from elf_elysia.genai_backend import GenAIFactory
+
+        return GenAIFactory(settings)
+    raise ValueError(f"ELF_BACKEND は genai か antigravity: {settings.backend}")
+
+
+def _to_antigravity(item: Any) -> Any:
+    from elf_elysia.bot.content import MediaPart
+
+    if isinstance(item, MediaPart):
+        from google.antigravity import from_bytes
+
+        return from_bytes(item.data, item.mime_type, description=item.filename)
+    return item
+
+
 class _AntigravityHandle:
     def __init__(self, agent: Any):
         self._agent = agent
 
     async def chat(self, prompt: Any) -> Any:
+        if isinstance(prompt, list):
+            prompt = [_to_antigravity(p) for p in prompt]
+        else:
+            prompt = _to_antigravity(prompt)
         return await self._agent.chat(prompt)
 
     async def close(self) -> None:

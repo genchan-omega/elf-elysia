@@ -11,7 +11,8 @@
 ## 守ること
 
 - 秘密情報（Discord トークン、Gemini API キー、Webhook URL、TTS トークン）をコード・設定例・ログに書かない。`.env`（ローカル）と `/etc/elf-elysia/*.env`（サーバー）だけに置く。
-- `engine.py` の安全設定（組み込みツールを全て無効、`policy.deny_all()`）を緩めない。ツールを追加する場合は、そのツールだけを `policy.allow("名前")` で許可し、Discord の入力から危険な操作ができないことを確認する。
+- 会話エンジンの安全設定を緩めない。`genai_backend.py` ではモデルにツール（関数呼び出し）を渡さない。`engine.py` の Antigravity 版では組み込みツールを全て無効にし、`policy.deny_all()` を外さない。ツールを追加する場合は、そのツールだけを許可し、Discord の入力から危険な操作ができないことを確認する。
+- Raspberry Pi 3 では Antigravity SDK のハーネスが動かない（ARMv8.1 の命令を使うため）。ラズパイで動く必要があるコードは `ELF_BACKEND=genai` の経路で確認する。
 - `config/persona.yaml` と `data/style/` に、ゲームの台詞を大量に書き写さない。台詞の実例は収集パイプラインの出力（`data/`、Git 管理外）に置く。
 - 文章は日本語で書く。比喩を使わず、言葉どおりの意味で書く。
 

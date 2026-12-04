@@ -116,7 +116,7 @@ def test_mention_with_image_and_voice(settings):
         assert key == "ch-555"
         assert parts[0].startswith("[発言者: ゆーざ / 呼び方: 艦長]")
         assert "x.gif（image/gif）は未対応" in parts[0] and parts[0].endswith("これ見て")
-        assert type(parts[1]).__name__ == "Image" and len(parts) == 2
+        assert parts[1].mime_type == "image/png" and len(parts) == 2
 
         voice, _, _ = make_message(
             "",
@@ -127,7 +127,7 @@ def test_mention_with_image_and_voice(settings):
         await bot.on_message(voice)
         key, parts = engine.calls[1]
         assert key == "dm-1" and "ボイスメッセージ" in parts[0]
-        assert type(parts[1]).__name__ == "Audio"
+        assert parts[1].mime_type.startswith("audio/")
 
     asyncio.run(run())
 

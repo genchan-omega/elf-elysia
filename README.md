@@ -2,7 +2,9 @@
 
 崩壊3rdの武装人形「妖精エリ」（英名 Elf Elysia。エリシアを原型にした人形）の口調で話す、個人用のマルチモーダルDiscord botのプロトタイプ。
 
-- LLM: [Google Antigravity SDK](https://antigravity.google/docs/sdk/overview/)（`google-antigravity`、Gemini API）
+- LLM: Gemini API。会話エンジンは2種類から `ELF_BACKEND` で選ぶ。
+  - `genai`（既定）: 公式の Python ライブラリ `google-genai` で Gemini API を直接呼ぶ。Raspberry Pi 3 でも動く。
+  - `antigravity`: [Google Antigravity SDK](https://antigravity.google/docs/sdk/overview/)。SDK のハーネスが ARMv8.1 以上の CPU を要するため、Pi 3・Pi 4 では動かない（Mac では動く）。
 - 常時起動の仲介サーバー: Raspberry Pi 3（64bit OS、メモリ1GB。systemd のユニットを役割ごとに分ける）
 - 録画の解析（文字起こし・話者判定・頻度解析）: Mac。ユーザーが自分でプレイして録画した動画を使う
 - 音声合成の学習: GPUサーバー（推論の置き場所は未定。[docs/roadmap.md](docs/roadmap.md) の段階4を参照）
@@ -20,7 +22,7 @@
                 │（Gateway: ラズパイから外向きに接続。ポート開放は不要）
 ┌───────────────▼──────────────────────────────┐
 │ Raspberry Pi 3（64bit OS, 1GB）               │
-│  elf-bot.service        Discord bot 本体      │──── Gemini API（Antigravity SDK 経由）
+│  elf-bot.service        Discord bot 本体      │──── Gemini API（google-genai で直接）
 │  elf-notify@.service    失敗時に Discord 通知  │
 └───────▲───────────────────────┬──────────────┘
         │ push_style.sh          │ HTTP /tts（読み上げ。使う場合のみ）
@@ -43,7 +45,9 @@
 | パス | 内容 |
 | --- | --- |
 | `src/elf_elysia/bot/` | Discord の受信・送信、スラッシュコマンド、ボイスチャンネル再生 |
-| `src/elf_elysia/engine.py` | Antigravity SDK の会話管理（チャンネルごとの会話、保存と再開、同時数の上限） |
+| `src/elf_elysia/engine.py` | 会話の管理（チャンネルごとの会話、同時数の上限、費用の上限）と Antigravity 版 |
+| `src/elf_elysia/genai_backend.py` | Gemini API を直接呼ぶ版（履歴の保存、要約、再試行、予備のモデル） |
+| `src/elf_elysia/updater.py` | `/update` の中身（GitHub から更新、失敗したら元に戻す） |
 | `src/elf_elysia/persona.py` | `config/persona.yaml` と解析結果から system instructions を組み立てる |
 | `src/elf_elysia/usage.py` | トークン使用量の記録、1日・1か月の推定費用の上限 |
 | `src/elf_elysia/corpus/` | 話し言葉の取得・文字起こし・話者判定・頻度解析・例文選定・学習データ書き出し |
@@ -55,10 +59,15 @@
 
 ### 会話の扱い
 
-- チャンネル（DMはユーザー）ごとに1つの会話を持つ。会話は SDK のセッション保存（`save_dir` と `conversation_id`）で保存し、bot を再起動しても続きから話せる。
-- 同時に開く会話は `ELF_MAX_AGENTS`（既定1。Raspberry Pi 3 のメモリ1GBに合わせた値）まで。1会話につき SDK のハーネス（Go製の実行ファイル）が1プロセス動き、macOS arm64 では約116MBを使った。古い会話から閉じ、次に話しかけられたら保存から再開する。
-- 履歴が `ELF_COMPACTION_TOKENS`（既定16,000）を超えると SDK が要約して縮める。1回の呼び出しの入力トークン数の上限を決める値である。
-- SDK の組み込みツール（ファイル操作・コマンド実行・Web検索など）は全て無効にし、ポリシーでも全ツールの呼び出しを拒否している。
+- チャンネル（DMはユーザー）ごとに1つの会話を持ち、bot を再起動しても続きから話せる。
+- 直接呼ぶ版（`ELF_BACKEND=genai`、既定）:
+  - 発言を `data/state/history.sqlite3` に保存し、毎回それまでの発言を付けて送る。
+  - 画像・音声などの中身は送ったその回だけモデルに渡し、履歴には「[画像: a.png]」のような文字だけを残す。過去の画像を毎回送り直さないため、入力トークンが増えにくい。その代わり、後の発言で同じ画像を見直すことはできない。
+  - 直前の入力が `ELF_COMPACTION_TOKENS`（既定16,000）を超えたら、直近の数往復を残して古い発言を要約し、system instructions の末尾に付ける。
+  - 混雑（503 など）のときは待って再試行し、それでも失敗したら `ELF_FALLBACK_MODELS` のモデルを順に試す。回数制限（429）は再試行しない。
+  - モデルにツール（関数呼び出し）は渡さない。
+- Antigravity 版（`ELF_BACKEND=antigravity`）: 会話の保存・要約・再試行を SDK とハーネスが行う。1会話につきハーネスが1プロセス動く（macOS arm64 で約116MB）。組み込みツールは全て無効にし、ポリシーでも拒否している。
+- 同時に開く会話は `ELF_MAX_AGENTS`（既定1）まで。古い会話から閉じ、次に話しかけられたら保存から再開する。
 - `data/style/` の解析結果や `config/persona.yaml` を更新すると、次の発言から新しい設定で会話を開き直す（履歴は引き継ぐ）。
 
 ## 使い方（Mac で試す）
@@ -155,7 +164,7 @@ uv run elf-corpus fewshot -n 40
 
 oniya-bot と同じ形にしている。ラズパイのホームに GitHub から取得したフォルダ（`~/elf-elysia`）を置き、ふだん使うユーザーとして systemd で動かす。更新は Discord の `/update` で行う。
 
-前提: 64bit の OS（`uname -m` が `aarch64`）。`google-antigravity` には32bit ARM用の配布物が無い。Raspberry Pi 3（メモリ1GB）では `ELF_MAX_AGENTS=1` のまま使い、swap（zram）を有効にしておく。
+前提: 64bit の OS（`uname -m` が `aarch64`）。ラズパイでは `ELF_BACKEND=genai`（既定）で使う。Raspberry Pi 3（メモリ1GB）では `ELF_MAX_AGENTS=1` のまま使い、swap（zram）を有効にしておく。
 
 ### 初回
 
