@@ -29,7 +29,7 @@ from pathlib import Path
 from typing import Any
 
 from elf_elysia import thinking
-from elf_elysia.bot.content import MediaPart
+from elf_elysia.bot.content import MediaPart, format_now
 from elf_elysia.config import Settings
 
 log = logging.getLogger(__name__)
@@ -238,8 +238,8 @@ class GenAIConversation:
         text = (response.text or "").strip()
 
         f.store.append(self.conv_id, "user", "\n".join(saved_text))
-        if text:
-            f.store.append(self.conv_id, "model", text)
+        # 返事が空でも model の発言を残し、履歴が user と model の交互になるようにする
+        f.store.append(self.conv_id, "model", text or "（返事をしなかった）")
         meta = response.usage_metadata
         f.store.set_last_prompt_tokens(
             self.conv_id, int(getattr(meta, "prompt_token_count", 0) or 0)
@@ -247,13 +247,20 @@ class GenAIConversation:
         return text, usage
 
     def _system_instruction(self) -> str:
+        """人物設定に、いまの日時と、これまでの会話の覚え書きを足す（送るたびに作り直す）。"""
+        parts = [
+            self.system_prompt,
+            "## いまの日時\n"
+            f"いまは日本時間で {format_now()} である。時刻・曜日・季節の話題では、この日時を使う。"
+            "時刻や曜日を聞かれたら、この日時をもとに答える（分からないとは言わない）。",
+        ]
         summary = self._f.store.summary(self.conv_id)
-        if not summary:
-            return self.system_prompt
-        return (
-            f"{self.system_prompt}\n\n## これまでの会話の覚え書き\n"
-            f"以前の会話を要約したもの。事実として参照してよいが、そのまま読み上げない。\n{summary}"
-        )
+        if summary:
+            parts.append(
+                "## これまでの会話の覚え書き\n"
+                f"以前の会話を要約したもの。事実として参照してよいが、そのまま読み上げない。\n{summary}"
+            )
+        return "\n\n".join(parts)
 
     async def _compact(self, usage: _Usage) -> None:
         """直近の発言を残して、古い発言を要約に置き換える。失敗しても会話は続ける。"""

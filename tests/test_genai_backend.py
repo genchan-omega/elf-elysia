@@ -67,7 +67,8 @@ def test_history_and_media(settings):
         assert await r1.text() == "返事1"
         sent = models.calls[0].contents[-1]
         assert sent.parts[1].inline_data.mime_type == "image/png"
-        assert models.calls[0].config.system_instruction == "あなたは妖精エリ"
+        system = models.calls[0].config.system_instruction
+        assert system.startswith("あなたは妖精エリ") and "## いまの日時" in system
 
         r2 = await conv.chat("さっきの画像どうだった？")
         assert await r2.text() == "返事2"
@@ -176,5 +177,22 @@ def test_unsupported_thinking_level_falls_back_to_none(settings):
         assert await (await conv.chat("やあ")).text() == "返事2"
         assert models.calls[0].config.thinking_config is not None
         assert models.calls[1].config.thinking_config is None
+
+    asyncio.run(run())
+
+
+def test_empty_reply_keeps_roles_alternating(settings):
+    async def run():
+        factory, models = make(settings)
+
+        async def empty(model, contents, config):
+            models.calls.append(SimpleNamespace(model=model, contents=contents, config=config))
+            return SimpleNamespace(text=None, usage_metadata=None)
+
+        models.generate_content = empty
+        conv = await factory("conv-7", "sys", True)
+        assert await (await conv.chat("やあ")).text() == ""
+        roles = [r for _, r, _ in factory.store.messages("conv-7")]
+        assert roles == ["user", "model"]
 
     asyncio.run(run())

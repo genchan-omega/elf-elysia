@@ -1,3 +1,5 @@
+from datetime import UTC
+
 from elf_elysia.bot.content import AttachmentInfo, build_header, decide_attachment
 from elf_elysia.text import normalize_for_tts, split_message, strip_bot_mention
 
@@ -60,6 +62,9 @@ def test_attachment_decisions():
 
 
 def test_header():
-    h = build_header("ゆーざ", "あなた", True, ["x は未対応"])
-    assert "[発言者: ゆーざ / 呼び方: あなた]" in h
+    from datetime import datetime
+
+    now = datetime(2026, 12, 9, 5, 5, tzinfo=UTC)  # 日本時間 14:05
+    h = build_header("ゆーざ", "あなた", True, ["x は未対応"], now=now)
+    assert "[発言者: ゆーざ / 呼び方: あなた / 日時: 2026年12月9日(水) 14:05]" in h
     assert "ボイスメッセージ" in h and "x は未対応" in h

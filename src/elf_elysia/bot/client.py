@@ -158,15 +158,28 @@ class ElfBot(discord.Client):
             return False
         if message.guild is None:
             return True
-        if message.channel.id in self.settings.talk_channels:
-            return True
         if self._mentions_me(message):
             return True
         ref = message.reference
-        if ref and isinstance(ref.resolved, discord.Message):
-            return ref.resolved.author.id == self.user.id
+        replied = ref.resolved if ref and isinstance(ref.resolved, discord.Message) else None
+        if replied is not None and replied.author.id == self.user.id:
+            return True
+        if self._in_talk_channel(message):
+            # 会話用のチャンネルでも、他の人（Oniya などの bot を含む）に向けた発言には割り込まない
+            if replied is not None or any(m.id != self.user.id for m in message.mentions):
+                log.debug("他の人に向けた発言のため無視した (channel=%s)", message.channel.id)
+                return False
+            return True
         log.debug("メンションも返信も無いため無視した (channel=%s)", message.channel.id)
         return False
+
+    def _in_talk_channel(self, message: discord.Message) -> bool:
+        """ELF_CHANNEL_IDS のチャンネルか、その中のスレッド。"""
+        talk = self.settings.talk_channels
+        if message.channel.id in talk:
+            return True
+        parent_id = getattr(message.channel, "parent_id", None)
+        return parent_id is not None and parent_id in talk
 
     # ------------------------------------------------------------------ 更新
     async def handle_update(self, interaction: discord.Interaction, restart: bool = False) -> None:
@@ -278,7 +291,8 @@ class ElfBot(discord.Client):
     def _quoted_text(self, message: discord.Message) -> str | None:
         ref = message.reference
         if ref and isinstance(ref.resolved, discord.Message) and ref.resolved.content:
-            return ref.resolved.content[:300]
+            # 改行を詰めて1行にする（見出しの行として扱い、思考の量の判定に数えないため）
+            return " ".join(ref.resolved.content.split())[:300]
         return None
 
     async def _collect_attachments(self, message: discord.Message) -> tuple[list[Any], list[str]]:
@@ -342,6 +356,9 @@ class ElfBot(discord.Client):
 
         @group.command(name="usage", description="今日と今月のトークン使用量と推定費用")
         async def usage(interaction: discord.Interaction) -> None:
+            if not self._is_allowed(interaction.user):
+                await interaction.response.send_message("権限がない", ephemeral=True)
+                return
             u = self.engine.usage.get()
             msg = (
                 f"{u.day}（日本時間）: 呼び出し {u.calls}回 / 入力 {u.prompt_tokens:,} tok"
@@ -378,6 +395,9 @@ class ElfBot(discord.Client):
 
         @group.command(name="leave", description="ボイスチャンネルから出る")
         async def leave(interaction: discord.Interaction) -> None:
+            if not self._is_allowed(interaction.user):
+                await interaction.response.send_message("権限がない", ephemeral=True)
+                return
             if interaction.guild is None:
                 await interaction.response.send_message("サーバー内で使ってね", ephemeral=True)
                 return
@@ -389,6 +409,9 @@ class ElfBot(discord.Client):
         @group.command(name="speak", description="返事の自動読み上げを切り替える")
         @app_commands.describe(enabled="読み上げるかどうか")
         async def speak(interaction: discord.Interaction, enabled: bool) -> None:
+            if not self._is_allowed(interaction.user):
+                await interaction.response.send_message("権限がない", ephemeral=True)
+                return
             gv = self.voice.get(interaction.guild.id) if interaction.guild else None
             if gv is None:
                 await interaction.response.send_message("先に /elf join してね", ephemeral=True)

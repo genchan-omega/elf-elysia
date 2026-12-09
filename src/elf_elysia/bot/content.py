@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import mimetypes
 from dataclasses import dataclass
+from datetime import datetime, timedelta, timezone
 
 # Gemini が受け付ける主な形式。ここに無い形式は送らずに理由を伝える
 SUPPORTED_PREFIXES = {
@@ -62,8 +63,24 @@ def decide_attachment(info: AttachmentInfo, max_bytes: int) -> AttachmentDecisio
     return AttachmentDecision(True, kind, mime)
 
 
-def build_header(author_name: str, address: str, is_voice: bool, notes: list[str]) -> str:
-    lines = [f"[発言者: {author_name} / 呼び方: {address}]"]
+JST = timezone(timedelta(hours=9))
+WEEKDAYS = "月火水木金土日"
+
+
+def format_now(now: datetime | None = None) -> str:
+    """日本時間の今の日時（例: 2026年12月9日(水) 14:05）。"""
+    t = (now or datetime.now(JST)).astimezone(JST)
+    return f"{t.year}年{t.month}月{t.day}日({WEEKDAYS[t.weekday()]}) {t:%H:%M}"
+
+
+def build_header(
+    author_name: str,
+    address: str,
+    is_voice: bool,
+    notes: list[str],
+    now: datetime | None = None,
+) -> str:
+    lines = [f"[発言者: {author_name} / 呼び方: {address} / 日時: {format_now(now)}]"]
     if is_voice:
         lines.append("[ボイスメッセージ: 添付の音声を聞いて返事をする]")
     for note in notes:

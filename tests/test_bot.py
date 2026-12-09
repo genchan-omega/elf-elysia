@@ -59,10 +59,20 @@ class FakeAttachment:
 
 
 def make_message(
-    content, author_id=1, guild=True, mentions=(), attachments=(), voice=False, role_mentions=()
+    content,
+    author_id=1,
+    guild=True,
+    mentions=(),
+    attachments=(),
+    voice=False,
+    role_mentions=(),
+    channel_id=555,
+    parent_id=None,
+    reply_to=None,
 ):
     replies = []
-    channel = FakeChannel(555)
+    channel = FakeChannel(channel_id)
+    channel.parent_id = parent_id
 
     async def reply(text, mention_author=False):
         replies.append(text)
@@ -74,7 +84,7 @@ def make_message(
         channel=channel,
         mentions=list(mentions),
         role_mentions=list(role_mentions),
-        reference=None,
+        reference=SimpleNamespace(resolved=reply_to) if reply_to is not None else None,
         attachments=list(attachments),
         flags=SimpleNamespace(voice=voice),
         reply=reply,
@@ -114,7 +124,7 @@ def test_mention_with_image_and_voice(settings):
         assert replies == ["ふふっ、こんにちは♪"]
         key, parts = engine.calls[0]
         assert key == "ch-555"
-        assert parts[0].startswith("[発言者: ゆーざ / 呼び方: 艦長]")
+        assert parts[0].startswith("[発言者: ゆーざ / 呼び方: 艦長 / 日時: ")
         assert "x.gif（image/gif）は未対応" in parts[0] and parts[0].endswith("これ見て")
         assert parts[1].mime_type == "image/png" and len(parts) == 2
 
@@ -253,5 +263,73 @@ def test_update_command_admin_only(settings, monkeypatch):
         await bot.handle_update(owner)
         assert calls == [1] and any("すでに最新" in t for t in owner.sent)
         assert not bot.restart_requested
+
+    asyncio.run(run())
+
+
+def replied_message(author_id, content="前の発言\n2行目"):
+    from unittest import mock
+
+    import discord
+
+    m = mock.Mock(spec=discord.Message)
+    m.author = SimpleNamespace(id=author_id)
+    m.content = content
+    return m
+
+
+def test_talk_channel_threads_and_others(settings):
+    """会話用のチャンネル（とその中のスレッド）ではメンションなしで返事をし、他の人宛てには割り込まない。"""
+
+    async def run():
+        settings.channel_ids = "555"
+        settings.__dict__.pop("talk_channels", None)
+        engine = FakeEngine()
+        bot, me = make_bot(settings, engine)
+
+        plain, r1, _ = make_message("ただいま")
+        await bot.on_message(plain)
+        assert r1 == ["ふふっ、こんにちは♪"]
+
+        thread, r2, _ = make_message("スレッドでも話そ", channel_id=8888, parent_id=555)
+        await bot.on_message(thread)
+        assert r2 == ["ふふっ、こんにちは♪"]
+
+        other_user = SimpleNamespace(id=12345)
+        to_oniya, r3, _ = make_message("<@12345> 明日の予定は？", mentions=[other_user])
+        await bot.on_message(to_oniya)
+        assert r3 == []
+
+        reply_other, r4, _ = make_message("それな", reply_to=replied_message(12345))
+        await bot.on_message(reply_other)
+        assert r4 == []
+
+        # 他の人宛てでも、エリへのメンションがあれば返事をする
+        both, r5, _ = make_message("<@999> <@12345> 二人ともどう思う？", mentions=[me, other_user])
+        await bot.on_message(both)
+        assert r5 == ["ふふっ、こんにちは♪"]
+
+        # 会話用でないチャンネルは、メンションか返信が必要
+        elsewhere, r6, _ = make_message("ひとりごと", channel_id=777)
+        await bot.on_message(elsewhere)
+        assert r6 == []
+        reply_me, r7, _ = make_message("続き", channel_id=777, reply_to=replied_message(999))
+        await bot.on_message(reply_me)
+        assert r7 == ["ふふっ、こんにちは♪"]
+        # 返信先の改行は1行に詰める
+        assert "[返信先の発言: 前の発言 2行目]" in engine.calls[-1][1][0]
+
+    asyncio.run(run())
+
+
+def test_usage_command_requires_allowed_user(settings):
+    async def run():
+        settings.allowed_user_ids = "42"
+        settings.__dict__.pop("allowed_users", None)
+        bot, _ = make_bot(settings, FakeEngine())
+        cmd = bot.tree.get_command("elf").get_command("usage")
+        stranger = FakeInteraction(7)
+        await cmd.callback(stranger)
+        assert stranger.sent == ["権限がない"]
 
     asyncio.run(run())
