@@ -70,11 +70,22 @@ class ElfBot(discord.Client):
         self.tree = app_commands.CommandTree(self)
         self.update_lock = asyncio.Lock()  # /update を同時に2つ動かさない
         self.restart_requested = False  # /update で更新したら、終了後に起動し直す
+        self.dashboard: Any = None
         self._register_commands()
 
     # ------------------------------------------------------------------ 起動
     async def setup_hook(self) -> None:
         self.engine.start()
+        if self.settings.dashboard_port:
+            from elf_elysia.web.dashboard import Dashboard
+
+            self.dashboard = Dashboard(self)
+            try:
+                await self.dashboard.start()
+            except OSError:
+                # ポートが使われているなどで開けなくても、bot 本体は動かし続ける
+                log.exception("ダッシュボードを起動できなかった")
+                self.dashboard = None
         if self.settings.guilds:
             for gid in self.settings.guilds:
                 guild = discord.Object(id=gid)
@@ -114,6 +125,9 @@ class ElfBot(discord.Client):
             log.exception("再起動の知らせを送れなかった")
 
     async def close(self) -> None:
+        if self.dashboard is not None:
+            await self.dashboard.stop()
+            self.dashboard = None
         await self.voice.close()
         await self.engine.close()
         await super().close()

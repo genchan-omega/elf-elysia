@@ -206,6 +206,27 @@ journalctl -u elf-bot -f
 
 最新のときも再起動したい場合は `/update restart:True`。解析結果（`data/style/`）は Git に入れないので、`deploy/scripts/push_style.sh` で送る。
 
+## ダッシュボード（elysia.genchan-omega.dev）
+
+oniya-bot と同じ形の、読み取り専用の Web ページ。bot と同じプロセスで動き、ラズパイの中の `127.0.0.1:8788` だけで待ち受ける。外からは Cloudflare Tunnel を通して開き、Cloudflare Access でログインした人だけが見られる。
+
+| ページ | 内容 |
+| --- | --- |
+| 概要 | コードの版、起動してからの時間、今日と今月の使用量、直近24時間の警告とエラーの数、メモリ、設定 |
+| 使用量 | 日ごとのトークン数と推定額 |
+| ログ | bot のログ（警告以上・エラーのみに絞る、文字で探す）。`data/state/logs.sqlite3` に `ELF_LOG_DAYS` 日分残す |
+| 会話 | チャンネルごとの発言と、要約（覚え書き）。添付ファイルの中身は保存していない |
+| 設定 | 人物設定（system instructions）と、秘密情報を除いた設定 |
+
+認証: bot は Access が付ける JWT（`Cf-Access-Jwt-Assertion`）を、チームの公開鍵で検証する。`ELF_CF_ACCESS_TEAM_DOMAIN` と `ELF_CF_ACCESS_AUD` が無ければ全て拒否するので、Access の設定を間違えて公開しても中身は見えない。手元で試すときだけ `ELF_DASHBOARD_INSECURE=true`。
+
+Cloudflare の設定（2026-12-09 に設定済み）:
+
+1. Zero Trust → Access コントロール → アプリケーションに、セルフホスト型のアプリ `elysia`（宛先 `elysia.genchan-omega.dev`）を作り、oniya-bot と同じポリシー（持ち主だけ許可）を付ける。
+2. アプリの AUD タグを `.env` の `ELF_CF_ACCESS_AUD` に、チームのドメイン（`<チーム名>.cloudflareaccess.com`）を `ELF_CF_ACCESS_TEAM_DOMAIN` に書く。
+3. ラズパイのトンネル（oniya-bot と共用）に、公開アプリケーション `elysia.genchan-omega.dev` → `http://localhost:8788` を足す。
+4. `.env` に `ELF_DASHBOARD_PORT=8788` を書いて bot を起動し直す。
+
 ## 音声合成（学習と推論）
 
 1. 学習は GPU サーバーで、GPT-SoVITS または Style-Bert-VITS2 のリポジトリの手順で行う。

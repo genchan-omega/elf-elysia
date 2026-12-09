@@ -202,6 +202,9 @@ class ChatEngine:
                 generation = self.usage.bump_generation(key)
                 conv_id = conversation_id_for(key, generation)
                 agent = await self._factory(conv_id, prompt, False)
+            label = getattr(self._factory, "label", None)
+            if callable(label):
+                label(conv_id, key)  # ダッシュボードで、どのチャンネルの会話かを出すため
             entry = _Entry(agent, prompt_hash, conv_id, time.monotonic())
             self._entries[key] = entry
             return entry

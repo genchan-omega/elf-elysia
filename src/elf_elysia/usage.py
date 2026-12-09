@@ -112,6 +112,16 @@ class UsageStore:
             return False
         return self.get(day).estimated_usd >= budget_usd
 
+    def recent_days(self, days: int = 30) -> list[DailyUsage]:
+        """記録のある日を新しい順に返す（最大 days 件）。"""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT day, calls, prompt_tokens, cached_tokens, output_tokens, estimated_usd "
+                "FROM usage ORDER BY day DESC LIMIT ?",
+                (days,),
+            ).fetchall()
+        return [DailyUsage(*r) for r in rows]
+
     def month_usd(self, month: str | None = None) -> float:
         """指定した月（YYYY-MM、既定は今月）の推定費用の合計。"""
         month = month or this_month_jst()

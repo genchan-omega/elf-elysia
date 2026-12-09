@@ -108,6 +108,17 @@ class Settings(BaseSettings):
     tts_timeout_seconds: float = 30.0
     tts_max_chars: int = 200
 
+    # --- ダッシュボード（読み取り専用の Web ページ）。ポートが空なら動かさない ---
+    dashboard_port: int | None = None
+    dashboard_host: str = "127.0.0.1"
+    # Cloudflare Access の設定。両方が無いと、ダッシュボードは全てのアクセスを拒否する
+    cf_access_team_domain: str = ""
+    cf_access_aud: str = ""
+    # 手元で試すときだけ true（認証なしで開ける）
+    dashboard_insecure: bool = False
+    # ログを残す日数
+    log_days: int = 14
+
     log_level: str = "INFO"
 
     @cached_property
@@ -146,6 +157,10 @@ class Settings(BaseSettings):
     def history_db(self) -> Path:
         """直接呼ぶ版（backend=genai）の会話履歴。"""
         return self.data_dir / "state" / "history.sqlite3"
+
+    @property
+    def log_db(self) -> Path:
+        return self.data_dir / "state" / "logs.sqlite3"
 
     @property
     def restart_note(self) -> Path:

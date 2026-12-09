@@ -87,6 +87,10 @@ class HistoryStore:
                     summary TEXT NOT NULL DEFAULT '',
                     last_prompt_tokens INTEGER NOT NULL DEFAULT 0
                 );
+                CREATE TABLE IF NOT EXISTS labels (
+                    conv_id TEXT PRIMARY KEY,
+                    key TEXT NOT NULL
+                );
                 """
             )
             self._conn.commit()
@@ -146,6 +150,43 @@ class HistoryStore:
                 (conv_id, summary),
             )
             self._conn.commit()
+
+    def set_label(self, conv_id: str, key: str) -> None:
+        """会話 ID と、Discord のどこの会話か（ch-<チャンネルID> / dm-<ユーザーID>）を結び付ける。"""
+        with self._lock:
+            self._conn.execute(
+                "INSERT INTO labels (conv_id, key) VALUES (?, ?) "
+                "ON CONFLICT(conv_id) DO UPDATE SET key = excluded.key",
+                (conv_id, key),
+            )
+            self._conn.commit()
+
+    def overview(self) -> list[dict]:
+        """ダッシュボード用: 会話ごとの発言数・最後の発言の時刻・要約の有無（新しい順）。"""
+        with self._lock:
+            rows = self._conn.execute(
+                """
+                SELECT m.conv_id, COUNT(*) AS n, MAX(m.created_at) AS last_at,
+                       COALESCE(l.key, '') AS key,
+                       COALESCE(c.summary, '') <> '' AS has_summary
+                FROM messages m
+                LEFT JOIN labels l ON l.conv_id = m.conv_id
+                LEFT JOIN conversations c ON c.conv_id = m.conv_id
+                GROUP BY m.conv_id ORDER BY last_at DESC
+                """
+            ).fetchall()
+        keys = ("conv_id", "count", "last_at", "key", "has_summary")
+        return [dict(zip(keys, r, strict=True)) for r in rows]
+
+    def messages_with_time(self, conv_id: str, limit: int = 200) -> list[tuple[str, str, float]]:
+        """(role, text, created_at) を古い順に、最後の limit 件だけ返す。"""
+        with self._lock:
+            rows = self._conn.execute(
+                "SELECT role, text, created_at FROM messages WHERE conv_id = ? "
+                "ORDER BY id DESC LIMIT ?",
+                (conv_id, limit),
+            ).fetchall()
+        return list(reversed(rows))
 
     def clear(self, conv_id: str) -> None:
         with self._lock:
@@ -315,6 +356,9 @@ class GenAIFactory:
                 raise RuntimeError("GEMINI_API_KEY が未設定")
             self._client = genai.Client(api_key=key.get_secret_value())
         return self._client
+
+    def label(self, conversation_id: str, key: str) -> None:
+        self.store.set_label(conversation_id, key)
 
     async def __call__(self, conversation_id: str, system_prompt: str, resume: bool) -> Any:
         if not resume:

@@ -548,6 +548,7 @@ dependencies = [
     { name = "google-genai" },
     { name = "pydantic" },
     { name = "pydantic-settings" },
+    { name = "pyjwt", extra = ["crypto"] },
     { name = "pyyaml" },
 ]
 
@@ -582,6 +583,7 @@ requires-dist = [
     { name = "google-genai", specifier = ">=3.6" },
     { name = "pydantic", specifier = ">=2" },
     { name = "pydantic-settings", specifier = ">=2" },
+    { name = "pyjwt", extras = ["crypto"], specifier = ">=2.10" },
     { name = "pyyaml", specifier = ">=6" },
     { name = "speechbrain", marker = "extra == 'speaker'", specifier = ">=1.0" },
     { name = "torchaudio", marker = "extra == 'speaker'", specifier = ">=2.4" },

@@ -116,6 +116,10 @@ def run_discord(settings: Settings) -> int:
         if settings.tts_url
         else None
     )
+    if settings.dashboard_port:
+        from elf_elysia.web import applog
+
+        logging.getLogger().addHandler(applog.handler)  # ダッシュボードで見るために DB にも残す
     bot = ElfBot(settings, engine, persona, tts)
     bot.run(settings.discord_token.get_secret_value(), log_handler=None)
     if bot.restart_requested:
