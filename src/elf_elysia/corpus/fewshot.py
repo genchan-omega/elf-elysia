@@ -78,6 +78,12 @@ def select_fewshots(
                 best_i, best_val = i, val
         chosen.append(pool.pop(best_i))
     return [
-        {"text": line.text, "source": line.source, "score": round(s, 4), "id": line.id}
+        {
+            "text": line.text,
+            "context": line.context,
+            "source": line.source,
+            "score": round(s, 4),
+            "id": line.id,
+        }
         for line, s, _ in chosen
     ]

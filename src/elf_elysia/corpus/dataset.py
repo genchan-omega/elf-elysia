@@ -24,6 +24,7 @@ class Line:
     start: float | None = None
     end: float | None = None
     id: str | None = None
+    context: str | None = None  # 直前の相手の言葉（分かる場合だけ）
 
 
 def _asr_ok(row: dict) -> bool:
@@ -54,20 +55,32 @@ def collect_lines(paths: CorpusPaths) -> tuple[list[Line], list[Line]]:
         for row in read_jsonl(f):
             text = str(row.get("text", "")).strip()
             if text:
-                target.append(Line(text=text, source=str(row.get("source", f.stem))))
+                target.append(
+                    Line(
+                        text=text,
+                        source=str(row.get("source", f.stem)),
+                        context=row.get("context"),
+                    )
+                )
     return target, baseline
 
 
 def import_lines(paths: CorpusPaths, src: Path, source_name: str) -> int:
-    """1行1台詞のテキストファイルを取り込む。既に同じ文があれば追加しない。"""
+    """1行1台詞のテキストファイルを取り込む。既に同じ文があれば追加しない。
+
+    「相手の言葉<タブ>台詞」と書いた行は、相手の言葉も例文に使う。
+    """
     out = paths.lines / f"{source_name}.jsonl"
     existing = {r["text"] for r in read_jsonl(out)}
     added = 0
     for raw in src.read_text(encoding="utf-8").splitlines():
-        text = raw.strip()
-        if not text or text.startswith("#") or text in existing:
+        context, _, text = (part.strip() for part in raw.rpartition("\t"))
+        if not text or raw.lstrip().startswith("#") or text in existing:
             continue
-        append_jsonl(out, {"text": text, "source": source_name})
+        row = {"text": text, "source": source_name}
+        if context:
+            row["context"] = context
+        append_jsonl(out, row)
         existing.add(text)
         added += 1
     return added

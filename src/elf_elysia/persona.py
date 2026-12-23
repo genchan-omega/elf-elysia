@@ -3,7 +3,9 @@
 入力:
 - config/persona.yaml（手書きの人物像・口調の規則）
 - <style_dir>/style_stats.json（elf-corpus analyze の出力。任意）
-- <style_dir>/fewshot.jsonl（elf-corpus fewshot の出力。任意）
+- <style_dir>/fewshot.jsonl（elf-corpus fewshot の出力。ゲームの台詞。任意）
+
+話し方の例には、ゲームの台詞（fewshot.jsonl）と手書きの例文（persona.yaml）を交互に並べて使う。
 
 ファイルの更新時刻を見て、変わっていれば読み直す（bot の再起動は不要）。
 """
@@ -14,6 +16,7 @@ import hashlib
 import json
 import logging
 from dataclasses import dataclass, field
+from itertools import zip_longest
 from pathlib import Path
 from typing import Any
 
@@ -85,6 +88,14 @@ def load_fewshots(path: Path, limit: int) -> list[FewShot]:
     return shots
 
 
+def mix_fewshots(lines: list[FewShot], seed: list[FewShot]) -> list[FewShot]:
+    """ゲームの台詞と手書きの例文を交互に並べる。片方が余ったら、残りを後ろに続ける。"""
+    mixed: list[FewShot] = []
+    for line, own in zip_longest(lines, seed):
+        mixed.extend(shot for shot in (line, own) if shot is not None)
+    return mixed
+
+
 def load_style_stats(path: Path) -> dict[str, Any] | None:
     if not path.exists():
         return None
@@ -151,7 +162,7 @@ def build_system_prompt(
         rendered = render_style_section(stats)
         if rendered:
             sections.append("## 実際の発話の統計\n" + rendered)
-    shots = fewshots or persona.fewshot_seed
+    shots = mix_fewshots(fewshots, persona.fewshot_seed)
     if shots:
         body = []
         for shot in shots:
@@ -213,9 +224,10 @@ class PersonaStore:
         self._prompt = build_system_prompt(persona, stats, shots)
         self._signature = sig
         log.info(
-            "キャラクター設定を読み込んだ（統計: %s、例文: %d件）",
+            "キャラクター設定を読み込んだ（統計: %s、例文: ゲームの台詞%d件と手書き%d件）",
             "あり" if stats else "なし",
-            len(shots) or len(persona.fewshot_seed),
+            len(shots),
+            len(persona.fewshot_seed),
         )
 
     @property

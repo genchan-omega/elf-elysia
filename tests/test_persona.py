@@ -1,7 +1,7 @@
 import json
 
 from elf_elysia.config import PROJECT_ROOT
-from elf_elysia.persona import Persona, PersonaStore, build_system_prompt
+from elf_elysia.persona import FewShot, Persona, PersonaStore, build_system_prompt, mix_fewshots
 
 
 def test_seed_prompt_contains_rules_and_seed():
@@ -33,8 +33,8 @@ def test_store_uses_stats_and_fewshots(tmp_path):
     prompt = store.system_prompt
     assert "「よ」25%" in prompt and "「かしら」" in prompt and "120 文" in prompt
     assert "例文その一よ" in prompt and "例文その二かしら" not in prompt
-    # 手書きの仮サンプルは、実データの例文があれば使わない
-    assert store.persona.fewshot_seed[0].reply not in prompt
+    # ゲームの台詞があっても、手書きの例文は残す
+    assert all(shot.reply in prompt for shot in store.persona.fewshot_seed)
     h1 = store.prompt_hash
     (style / "fewshot.jsonl").write_text('{"text": "差し替えた例文"}\n', "utf-8")
     import os
@@ -42,6 +42,13 @@ def test_store_uses_stats_and_fewshots(tmp_path):
     st = (style / "fewshot.jsonl").stat()
     os.utime(style / "fewshot.jsonl", (st.st_atime, st.st_mtime + 5))
     assert store.prompt_hash != h1
+
+
+def test_mix_fewshots_alternates():
+    lines = [FewShot(reply=x) for x in "AB"]
+    seed = [FewShot(reply=x) for x in "abcd"]
+    assert "".join(s.reply for s in mix_fewshots(lines, seed)) == "AaBbcd"
+    assert mix_fewshots([], seed) == seed
 
 
 def test_address_for_default():

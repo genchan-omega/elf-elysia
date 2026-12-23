@@ -138,7 +138,7 @@ Discord bot として起動する。bot にメンションするか、DM を送�
 uv sync --extra collect --extra nlp
 ```
 
-手作業で集めた台詞（1行1台詞）がある場合:
+手作業で集めた台詞（1行1台詞）がある場合。`相手の言葉<タブ>台詞` と書くと、相手の言葉も例文に入る:
 
 ```bash
 uv run elf-corpus import-lines lines.txt --source manual
@@ -152,7 +152,7 @@ uv run elf-corpus analyze
 uv run elf-corpus fewshot -n 40
 ```
 
-`data/style/style_stats.json`（語尾・一人称・記号などの頻度）と `data/style/fewshot.jsonl`（例文）ができ、bot は次の発言からこれを使う。
+`data/style/style_stats.json`（語尾・一人称・記号などの頻度）と `data/style/fewshot.jsonl`（例文）ができ、bot は次の発言からこれを使う。プロンプトには、この例文と `config/persona.yaml` の手書きの例文を交互に並べて入れる。台詞が数十件たまるまでは、頻度が偏るので `analyze` を省く。
 
 録画から集める手順（Mac で行う。`uv sync --extra collect --extra nlp --extra asr --extra speaker` が必要）:
 

@@ -65,6 +65,21 @@ def test_log_odds_direction():
     assert z["a"] > 0 > z["b"]
 
 
+def test_import_lines_keeps_context(tmp_path):
+    paths = CorpusPaths(tmp_path)
+    src = tmp_path / "lines.txt"
+    src.write_text("# メモ\n手伝って\t例文その一なのよ\n例文その二かしら\n", encoding="utf-8")
+    assert import_lines(paths, src, "manual") == 2
+    assert import_lines(paths, src, "manual") == 0
+    target, _ = collect_lines(paths)
+    assert [(x.context, x.text) for x in target] == [
+        ("手伝って", "例文その一なのよ"),
+        (None, "例文その二かしら"),
+    ]
+    shots = select_fewshots(target, {}, n=2)
+    assert {s["text"]: s["context"] for s in shots}["例文その一なのよ"] == "手伝って"
+
+
 def test_fewshot_diverse_selection():
     lines = [Line(t, "test") for t in TARGET + [TARGET[0]] + ["短い", "a" * 30]]
     stats = analyze(TARGET, BASELINE, tokenizer=SimpleTokenizer(), min_ngram_count=2)
