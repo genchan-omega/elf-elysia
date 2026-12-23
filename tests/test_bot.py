@@ -333,3 +333,39 @@ def test_usage_command_requires_allowed_user(settings):
         assert stranger.sent == ["権限がない"]
 
     asyncio.run(run())
+
+
+def test_status_shows_remaining_budget(settings, monkeypatch):
+    from elf_elysia.usage import Prices, UsageStore
+
+    async def run():
+        settings.monthly_budget_usd = 3.0
+        engine = FakeEngine()
+        engine.usage = UsageStore(settings.state_db, Prices(1.0, 10.0))
+        bot, _ = make_bot(settings, engine)
+        shown = []
+
+        async def change_presence(activity):
+            shown.append(activity.name)
+
+        monkeypatch.setattr(bot, "change_presence", change_presence)
+        await bot.update_status()
+        await bot.update_status()  # 変わらなければ送り直さない
+        assert shown == ["Balance: $3.00"]
+        engine.usage.record(prompt=1_230_000, cached=0, output=0)
+        engine.usage.record(prompt=9_000_000, cached=0, output=0, day="1999-01-01")
+        msg, replies, _ = make_message("やあ", guild=False)
+        await bot.on_message(msg)  # 返事のあとに更新する
+        assert replies and shown[-1] == "Balance: $1.77"
+        engine.usage.record(prompt=5_000_000, cached=0, output=0)
+        await bot.update_status()
+        assert shown[-1] == "Balance: $0.00"
+
+        async def broken(activity):
+            raise RuntimeError("not connected")
+
+        monkeypatch.setattr(bot, "change_presence", broken)
+        bot._status_text = None
+        await bot.update_status()  # 失敗しても例外を出さない
+
+    asyncio.run(run())

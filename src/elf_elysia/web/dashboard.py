@@ -227,6 +227,7 @@ class Dashboard:
         )
         today = engine.usage.get()
         month = engine.usage.month_usd()
+        left = engine.usage.month_remaining(s.monthly_budget_usd)
         day_ago = time.time() - 86400
         warns = self.logs.count_since(day_ago, ("WARNING",))
         errors = self.logs.count_since(day_ago, ("ERROR", "CRITICAL"))
@@ -242,7 +243,8 @@ class Dashboard:
                 kpi(
                     "推定額" if s.backend == "meta" else "推定額（有料枠なら）",
                     f"${today.estimated_usd:.3f}",
-                    sub=f"今月 ${month:.3f}",
+                    sub=f"今月 ${month:.3f}"
+                    + (f"（残り ${left:.2f}）" if left is not None else ""),
                     icon_name="wallet",
                 ),
                 kpi(

@@ -72,7 +72,7 @@
 - Meta 版（`ELF_BACKEND=meta`）だけの違い:
   - ボイスメッセージ（ogg）は API が受け付けないため、ffmpeg で mp3 に変換して送る。HEIC の画像は使えないので、その旨を返す。
   - 思考の量を必ず指定する（省略すると最大の `max` になり、遅く高くなる）。思考のトークンも出力の上限に数えられるため、`ELF_MAX_OUTPUT_TOKENS` に思考の分を足した値を上限として送る。
-  - 有料（無料枠は無い）。API 側には使用量を止める上限が無いため、`ELF_MONTHLY_BUDGET_USD` を必ず設定する。
+  - 有料（無料枠は無い）。API 側には使用量を止める上限が無いため、`ELF_MONTHLY_BUDGET_USD` を必ず設定する。残り（上限 − 今月の推定費用）は、bot のステータス欄に `Balance: $2.98` の形で出る。
 - Antigravity 版（`ELF_BACKEND=antigravity`）: 会話の保存・要約・再試行を SDK とハーネスが行う。1会話につきハーネスが1プロセス動く（macOS arm64 で約116MB）。組み込みツールは全て無効にし、ポリシーでも拒否している。
 - 同時に開く会話は `ELF_MAX_AGENTS`（既定1）まで。古い会話から閉じ、次に話しかけられたら保存から再開する。
 - `data/style/` の解析結果や `config/persona.yaml` を更新すると、次の発言から新しい設定で会話を開き直す（履歴は引き継ぐ）。
@@ -193,13 +193,24 @@ cd ~/elf-elysia && sudo ./deploy/scripts/install_pi.sh
 4. `~/elf-elysia/.env` が無ければ `.env.example` から作る（権限 600）。
 5. `deploy/systemd/pi/` のユニット（`elf-bot.service`、`elf-notify@.service`）を、ユーザー名とフォルダを埋めて登録し、起動する。
 
-`.env` には Mac と同じ値を入れる。データ（会話の保存、使用量）は `~/elf-elysia/data/` に置かれる。
+`.env` には Mac と同じ値を入れる（モデルなどの設定は `config/bot.env` にあるので、書かなくてよい）。データ（会話の保存、使用量）は `~/elf-elysia/data/` に置かれる。
 
 ```bash
 journalctl -u elf-bot -f
 ```
 
+### 設定の置き場所
+
+| ファイル | 内容 | 変え方 |
+| --- | --- | --- |
+| `config/bot.env`（Git で管理） | モデル、思考の量、費用の上限、単価など、秘密でない設定 | push して `/update` |
+| `.env`（Git に入れない） | トークン、API キー、Discord の ID、ダッシュボードの認証 | ラズパイの `~/elf-elysia/.env` を ssh で直接変える |
+
+同じ項目が両方にあると `.env` が優先される。`.env` には秘密情報とその機械だけの設定だけを書く。ssh が必要なのは、新しい API キーを足すときと、systemd のユニットを変えたとき（`install_pi.sh` を実行し直す）だけ。
+
 ### 更新（`/update`）
+
+作業は「GitHub の `main` に push する → Discord で `/update` を実行する」の2つだけで、ラズパイへの ssh（Tailscale）は要らない。
 
 1. Mac で変更を commit し、GitHub の `main` に push する。
 2. Discord で `/update` を実行する（使えるのは Discord のアプリの持ち主と `ELF_ADMIN_USER_IDS` の人だけ）。
@@ -207,7 +218,7 @@ journalctl -u elf-bot -f
    1. `git fetch` で GitHub の最新を取得する。
    2. ラズパイ側に手で変更したファイルが無いことを確かめ、`git merge --ff-only` で最新にする。
    3. `uv sync --frozen --no-dev` で依存をそろえる。
-   4. 新しいコードを読み込めるか（import できるか）を別のプロセスで確かめる。
+   4. 新しいコードを読み込めるか（import できるか）と、設定に足りないもの（API キーなど）が無いかを別のプロセスで確かめる。
 4. 成功したら bot が自分で終了し、systemd（`Restart=always`）が新しいコードで起動し直す。戻ったら、`/update` を打った人にだけ見える返事で知らせる。
 
 最新のときも再起動したい場合は `/update restart:True`。解析結果（`data/style/`）は Git に入れないので、`deploy/scripts/push_style.sh` で送る。

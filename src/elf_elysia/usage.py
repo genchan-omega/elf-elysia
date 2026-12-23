@@ -132,6 +132,12 @@ class UsageStore:
             ).fetchone()
         return float(row[0])
 
+    def month_remaining(self, budget_usd: float) -> float | None:
+        """今月の上限から、今月の推定費用を引いた残り。上限が無ければ None。"""
+        if budget_usd <= 0:
+            return None
+        return max(budget_usd - self.month_usd(), 0.0)
+
     def over_monthly_budget(self, budget_usd: float, month: str | None = None) -> bool:
         if budget_usd <= 0:
             return False

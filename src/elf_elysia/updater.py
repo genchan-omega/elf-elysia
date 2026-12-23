@@ -5,7 +5,8 @@ oniya-bot の updater.py と同じ手順にしている。どれも bot とは�
 1. git fetch で GitHub の最新を取得する
 2. 手元に変更がないことを確かめてから、git merge --ff-only で最新にする（git pull と同じ）
 3. uv sync --frozen --no-dev で依存関係を uv.lock どおりにそろえる
-4. 新しいコードが読み込めるか（import でエラーにならないか）を別のプロセスで確かめる
+4. 新しいコードが読み込めるか（import でエラーにならないか）と、設定に足りないもの（API キーなど）が
+   無いかを、別のプロセスで確かめる
 5. どこかで失敗したら、元のコミットに戻して uv sync し直す（bot は古いコードのまま動き続ける）
 
 再起動はこのファイルでは行わない。成功したら bot が自分で終了し、systemd（Restart=always）が
@@ -169,6 +170,11 @@ async def _sync_and_check(uv: str, run) -> tuple[str, str] | None:
     )
     if code != 0:
         return "新しいコードを読み込めなかった", _tail(out)
+    code, out = await run(
+        uv, "run", "--frozen", "--no-sync", "elf-bot", "--check-config", timeout=180
+    )
+    if code != 0:
+        return "新しい設定に足りないものがある", _tail(out)
     return None
 
 

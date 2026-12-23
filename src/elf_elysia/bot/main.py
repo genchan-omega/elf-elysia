@@ -52,6 +52,10 @@ def run_check(settings: Settings) -> int:
     print(f"allowed users    : {sorted(settings.allowed_users) or '(制限なし)'}")
     print(f"tts_url          : {settings.tts_url or '(未設定)'}")
     print(f"today usage      : {usage.get()}")
+    left = usage.month_remaining(settings.monthly_budget_usd)
+    print(f"month remaining  : {'(上限なし)' if left is None else f'${left:.3f}'}")
+    for problem in settings.problems():
+        print(f"足りない設定     : {problem}")
     print()
     print(f"== system instructions (hash={persona.prompt_hash}) ==")
     print(persona.system_prompt)
@@ -103,6 +107,9 @@ def run_discord(settings: Settings) -> int:
     if settings.discord_token is None:
         print("ELF_DISCORD_TOKEN が未設定です", file=sys.stderr)
         return 2
+    for problem in settings.problems():
+        # ここで終了すると /update で直せなくなるので、起動は続ける
+        logging.getLogger(__name__).error("設定に足りないものがある: %s", problem)
     if not settings.allowed_users:
         logging.getLogger(__name__).warning(
             "ELF_ALLOWED_USER_IDS が空のため、bot を見られる全員に応答する（費用と悪用に注意）"
@@ -141,6 +148,9 @@ def main(argv: list[str] | None = None) -> None:
     parser = argparse.ArgumentParser(prog="elf-bot")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--check", action="store_true", help="設定と system instructions を表示する")
+    mode.add_argument(
+        "--check-config", action="store_true", help="足りない設定だけを表示する（/update が使う）"
+    )
     mode.add_argument("--cli", action="store_true", help="端末で会話を試す")
     args = parser.parse_args(argv)
 
@@ -150,6 +160,10 @@ def main(argv: list[str] | None = None) -> None:
         format="%(asctime)s %(levelname)s %(name)s: %(message)s",
     )
     try:
+        if args.check_config:
+            problems = settings.problems()
+            print("\n".join(problems) or "設定に問題は無い")
+            sys.exit(1 if problems else 0)
         if args.check:
             sys.exit(run_check(settings))
         if args.cli:

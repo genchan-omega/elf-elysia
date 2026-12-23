@@ -33,6 +33,9 @@ from elf_elysia.tts.client import TTSClient, TTSUnavailable
 
 log = logging.getLogger(__name__)
 
+# 残高の表示を確かめ直す間隔（秒）。返事のたびにも確かめるので、主に月が変わったときのため
+STATUS_INTERVAL = 600
+
 BUDGET_MESSAGE = (
     "ごめんなさい、今日はおしゃべりの上限に達しちゃったみたい。また明日、続きを聞かせてね♪"
 )
@@ -71,6 +74,8 @@ class ElfBot(discord.Client):
         self.update_lock = asyncio.Lock()  # /update を同時に2つ動かさない
         self.restart_requested = False  # /update で更新したら、終了後に起動し直す
         self.dashboard: Any = None
+        self._status_text: str | None = None
+        self._status_task: asyncio.Task[None] | None = None
         self._register_commands()
 
     # ------------------------------------------------------------------ 起動
@@ -96,10 +101,35 @@ class ElfBot(discord.Client):
 
     async def on_ready(self) -> None:
         log.info("ログインした: %s (id=%s)", self.user, self.user.id if self.user else "?")
+        self._status_text = None  # 接続し直すとステータスは消えるので、必ず出し直す
+        await self.update_status()
+        if self._status_task is None:
+            self._status_task = asyncio.create_task(self._status_loop())
         # /update で再起動したなら、/update を打った本人にだけ戻ってきたことを知らせる
         note = updater.pop_restart_note(self.settings.restart_note)
         if note:
             await self._announce_back(note)
+
+    async def update_status(self) -> None:
+        """ステータス欄に、今月の上限から推定費用を引いた残りを出す。変わったときだけ更新する。"""
+        limit = self.settings.monthly_budget_usd
+        if limit <= 0:
+            return
+        try:
+            left = self.engine.usage.month_remaining(limit)
+            text = f"Balance: ${left:.2f}"
+            if text == self._status_text:
+                return
+            await self.change_presence(activity=discord.CustomActivity(name=text))
+            self._status_text = text
+            log.info("ステータスを更新した: %s", text)
+        except Exception:  # 表示だけの機能なので、失敗しても会話は続ける
+            log.warning("ステータスを更新できなかった", exc_info=True)
+
+    async def _status_loop(self) -> None:
+        while True:
+            await asyncio.sleep(STATUS_INTERVAL)
+            await self.update_status()
 
     async def _announce_back(self, note: dict) -> None:
         """/update の interaction のトークン（15分有効）で、本人にだけ見える返事を送る。"""
@@ -125,6 +155,9 @@ class ElfBot(discord.Client):
             log.exception("再起動の知らせを送れなかった")
 
     async def close(self) -> None:
+        if self._status_task is not None:
+            self._status_task.cancel()
+            self._status_task = None
         if self.dashboard is not None:
             await self.dashboard.stop()
             self.dashboard = None
@@ -296,6 +329,7 @@ class ElfBot(discord.Client):
             reply.output_tokens,
             reply.estimated_usd,
         )
+        await self.update_status()
 
         if message.guild is not None:
             gv = self.voice.get(message.guild.id)

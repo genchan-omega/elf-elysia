@@ -39,8 +39,11 @@ def _parse_id_list(raw: str, name: str = "ID") -> frozenset[int]:
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_prefix="ELF_",
-        env_file=PROJECT_ROOT / ".env",
+        # 後ろのファイルが優先される。bot.env は Git で管理する設定、.env は秘密情報とその機械だけの設定
+        env_file=(PROJECT_ROOT / "config" / "bot.env", PROJECT_ROOT / ".env"),
         env_file_encoding="utf-8",
+        # 「KEY=」のように空の項目は、書いていないのと同じに扱う
+        env_ignore_empty=True,
         extra="ignore",
     )
 
@@ -141,6 +144,22 @@ class Settings(BaseSettings):
     @cached_property
     def guilds(self) -> frozenset[int]:
         return _parse_id_list(self.guild_ids, "ELF_GUILD_IDS")
+
+    def problems(self) -> list[str]:
+        """このままでは返事ができない設定の誤り。/update はこれが空でない版に更新しない。"""
+        found = []
+        if self.discord_token is None:
+            found.append("ELF_DISCORD_TOKEN が未設定")
+        keys = {
+            "meta": (self.meta_api_key, "MODEL_API_KEY"),
+            "genai": (self.gemini_api_key, "GEMINI_API_KEY"),
+            "antigravity": (self.gemini_api_key, "GEMINI_API_KEY"),
+        }
+        if self.backend not in keys:
+            found.append(f"ELF_BACKEND は {'・'.join(keys)} のどれか: {self.backend}")
+        elif keys[self.backend][0] is None:
+            found.append(f"ELF_BACKEND={self.backend} に必要な {keys[self.backend][1]} が未設定")
+        return found
 
     @property
     def resolved_style_dir(self) -> Path:
