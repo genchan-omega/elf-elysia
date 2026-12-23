@@ -2,8 +2,9 @@
 
 崩壊3rdの武装人形「妖精エリ」（英名 Elf Elysia。エリシアを原型にした人形）の口調で話す、個人用のマルチモーダルDiscord botのプロトタイプ。
 
-- LLM: Gemini API。会話エンジンは2種類から `ELF_BACKEND` で選ぶ。
-  - `genai`（既定）: 公式の Python ライブラリ `google-genai` で Gemini API を直接呼ぶ。Raspberry Pi 3 でも動く。
+- LLM: 会話エンジンを3種類から `ELF_BACKEND` で選ぶ。
+  - `meta`: [Meta Model API](https://dev.meta.ai/docs)（`muse-ember-1.1`）。OpenAI 互換の API を `openai` ライブラリで呼ぶ。Raspberry Pi 3 でも動く。2026-12-23 から使っている。
+  - `genai`（設定を省略したときの既定）: 公式の Python ライブラリ `google-genai` で Gemini API を直接呼ぶ。Raspberry Pi 3 でも動く。
   - `antigravity`: [Google Antigravity SDK](https://antigravity.google/docs/sdk/overview/)。SDK のハーネスが ARMv8.1 以上の CPU を要するため、Pi 3・Pi 4 では動かない（Mac では動く）。
 - 常時起動の仲介サーバー: Raspberry Pi 3（64bit OS、メモリ1GB。systemd のユニットを役割ごとに分ける）
 - 録画の解析（文字起こし・話者判定・頻度解析）: Mac。ユーザーが自分でプレイして録画した動画を使う
@@ -22,7 +23,7 @@
                 │（Gateway: ラズパイから外向きに接続。ポート開放は不要）
 ┌───────────────▼──────────────────────────────┐
 │ Raspberry Pi 3（64bit OS, 1GB）               │
-│  elf-bot.service        Discord bot 本体      │──── Gemini API（google-genai で直接）
+│  elf-bot.service        Discord bot 本体      │──── Meta Model API（または Gemini API）
 │  elf-notify@.service    失敗時に Discord 通知  │
 └───────▲───────────────────────┬──────────────┘
         │ push_style.sh          │ HTTP /tts（読み上げ。使う場合のみ）
@@ -46,7 +47,8 @@
 | --- | --- |
 | `src/elf_elysia/bot/` | Discord の受信・送信、スラッシュコマンド、ボイスチャンネル再生 |
 | `src/elf_elysia/engine.py` | 会話の管理（チャンネルごとの会話、同時数の上限、費用の上限）と Antigravity 版 |
-| `src/elf_elysia/genai_backend.py` | Gemini API を直接呼ぶ版（履歴の保存、要約、再試行、予備のモデル） |
+| `src/elf_elysia/genai_backend.py` | Gemini API を直接呼ぶ版と、meta 版と共通の処理（履歴の保存、要約、再試行、予備のモデル） |
+| `src/elf_elysia/meta_backend.py` | Meta Model API（Muse Ember）を呼ぶ版 |
 | `src/elf_elysia/updater.py` | `/update` の中身（GitHub から更新、失敗したら元に戻す） |
 | `src/elf_elysia/persona.py` | `config/persona.yaml` と解析結果から system instructions を組み立てる |
 | `src/elf_elysia/usage.py` | トークン使用量の記録、1日・1か月の推定費用の上限 |
@@ -60,13 +62,17 @@
 ### 会話の扱い
 
 - チャンネル（DMはユーザー）ごとに1つの会話を持ち、bot を再起動しても続きから話せる。
-- 直接呼ぶ版（`ELF_BACKEND=genai`、既定）:
+- 直接呼ぶ版（`ELF_BACKEND=meta` と `genai` で共通）:
   - 発言を `data/state/history.sqlite3` に保存し、毎回それまでの発言を付けて送る。
   - 画像・音声などの中身は送ったその回だけモデルに渡し、履歴には「[画像: a.png]」のような文字だけを残す。過去の画像を毎回送り直さないため、入力トークンが増えにくい。その代わり、後の発言で同じ画像を見直すことはできない。
   - 直前の入力が `ELF_COMPACTION_TOKENS`（既定16,000）を超えたら、直近の数往復を残して古い発言を要約し、system instructions の末尾に付ける。
   - 混雑（503 など）のときは待って再試行し、それでも失敗したら `ELF_FALLBACK_MODELS` のモデルを順に試す。回数制限（429）は再試行しない。
   - 思考の量（thinking level）は、`ELF_THINKING_LEVEL=auto`（既定）ならメッセージごとに決める。短いあいさつは minimal、雑談は low、添付や相談は medium、計算・コード・理由の説明・長文は high（`ELF_THINKING_MAX` が上限）。規則は `src/elf_elysia/thinking.py`。モデルが受け付けない値は近い値に寄せる（flash-lite 系は xhigh 不可、hydrogen は minimal 不可）。
   - モデルにツール（関数呼び出し）は渡さない。
+- Meta 版（`ELF_BACKEND=meta`）だけの違い:
+  - ボイスメッセージ（ogg）は API が受け付けないため、ffmpeg で mp3 に変換して送る。HEIC の画像は使えないので、その旨を返す。
+  - 思考の量を必ず指定する（省略すると最大の `max` になり、遅く高くなる）。思考のトークンも出力の上限に数えられるため、`ELF_MAX_OUTPUT_TOKENS` に思考の分を足した値を上限として送る。
+  - 有料（無料枠は無い）。API 側には使用量を止める上限が無いため、`ELF_MONTHLY_BUDGET_USD` を必ず設定する。
 - Antigravity 版（`ELF_BACKEND=antigravity`）: 会話の保存・要約・再試行を SDK とハーネスが行う。1会話につきハーネスが1プロセス動く（macOS arm64 で約116MB）。組み込みツールは全て無効にし、ポリシーでも拒否している。
 - 同時に開く会話は `ELF_MAX_AGENTS`（既定1）まで。古い会話から閉じ、次に話しかけられたら保存から再開する。
 - `data/style/` の解析結果や `config/persona.yaml` を更新すると、次の発言から新しい設定で会話を開き直す（履歴は引き継ぐ）。

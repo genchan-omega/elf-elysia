@@ -12,6 +12,7 @@ dependencies = [
     "discord-py[voice]>=2.7",
     "google-antigravity>=0.1.24",
     "google-genai>=3.6",
+    "openai>=2",
     "pydantic>=2",
     "pydantic-settings>=2",
     "pyjwt[crypto]>=2.10",

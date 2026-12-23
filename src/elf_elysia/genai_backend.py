@@ -34,6 +34,9 @@ from elf_elysia.config import Settings
 
 log = logging.getLogger(__name__)
 
+# 1つの発言: (role, 要素の並び)。role は user か model。要素は文字か添付ファイル
+Turn = tuple[str, Sequence[str | MediaPart]]
+
 DEFAULT_MODEL = "gemini-3.5-flash-lite"
 # 要約するときに残す直近の発言の数（ユーザーとモデルを合わせた数）
 KEEP_RECENT_MESSAGES = 8
@@ -56,8 +59,11 @@ def is_retryable(exc: BaseException) -> bool:
     """待てば通る可能性があるエラー（混雑・一時的な障害・時間切れ）。回数制限（429）は含めない。"""
     if isinstance(exc, TimeoutError):
         return True
-    code = getattr(exc, "code", None)
-    if code in (500, 502, 503, 504):
+    # google-genai は code、openai は status_code に HTTP の番号を入れる
+    codes = (getattr(exc, "code", None), getattr(exc, "status_code", None))
+    if any(c in (500, 502, 503, 504) for c in codes):
+        return True
+    if type(exc).__name__ in ("APIConnectionError", "APITimeoutError"):
         return True
     text = str(exc)
     return "UNAVAILABLE" in text or "high demand" in text
@@ -244,36 +250,22 @@ class GenAIConversation:
         return None
 
     async def send(self, prompt: Any) -> tuple[str, _Usage]:
-        from google.genai import types
-
         f = self._f
         usage = _Usage()
         if f.store.last_prompt_tokens(self.conv_id) > f.settings.compaction_tokens:
             await self._compact(usage)
 
-        items: Sequence[Any] = prompt if isinstance(prompt, list) else [prompt]
-        request_parts: list[Any] = []
-        saved_text: list[str] = []
-        for item in items:
-            if isinstance(item, MediaPart):
-                request_parts.append(
-                    types.Part.from_bytes(data=item.data, mime_type=item.mime_type)
-                )
-                saved_text.append(media_label(item))
-            else:
-                request_parts.append(types.Part.from_text(text=str(item)))
-                saved_text.append(str(item))
+        raw: Sequence[Any] = prompt if isinstance(prompt, list) else [prompt]
+        items = [i if isinstance(i, MediaPart) else str(i) for i in raw]
+        saved_text = [media_label(i) if isinstance(i, MediaPart) else i for i in items]
 
-        contents = [
-            types.Content(role=role, parts=[types.Part.from_text(text=text)])
-            for _, role, text in f.store.messages(self.conv_id)
-        ]
-        contents.append(types.Content(role="user", parts=request_parts))
+        turns: list[Turn] = [(role, [text]) for _, role, text in f.store.messages(self.conv_id)]
+        turns.append(("user", items))
 
         has_media = any(isinstance(i, MediaPart) for i in items)
         decision = f.decide_level("\n".join(saved_text), has_media)
         log.info("思考の量: %s（%s）", decision.level, decision.reason)
-        response = await f.generate(contents, self._system_instruction(), decision.level)
+        response = await f.generate(turns, self._system_instruction(), decision.level)
         usage.thinking_level = decision.level
         usage.add(response.usage_metadata)
         text = (response.text or "").strip()
@@ -305,8 +297,6 @@ class GenAIConversation:
 
     async def _compact(self, usage: _Usage) -> None:
         """直近の発言を残して、古い発言を要約に置き換える。失敗しても会話は続ける。"""
-        from google.genai import types
-
         f = self._f
         rows = f.store.messages(self.conv_id)
         if len(rows) <= KEEP_RECENT_MESSAGES:
@@ -318,11 +308,7 @@ class GenAIConversation:
         )
         body = (f"## 以前の覚え書き\n{previous}\n\n" if previous else "") + f"## 会話\n{transcript}"
         try:
-            response = await f.generate(
-                [types.Content(role="user", parts=[types.Part.from_text(text=body)])],
-                SUMMARY_INSTRUCTION,
-                "low",
-            )
+            response = await f.generate([("user", [body])], SUMMARY_INSTRUCTION, "low")
         except Exception:
             log.exception("会話 %s の要約に失敗した。要約せずに続ける", self.conv_id)
             return
@@ -336,6 +322,8 @@ class GenAIConversation:
 class GenAIFactory:
     """ChatEngine から呼ばれ、会話を開く（API には接続しない。送るときに呼ぶ）。"""
 
+    default_model = DEFAULT_MODEL
+
     def __init__(self, settings: Settings, client: Any = None, store: HistoryStore | None = None):
         self.settings = settings
         self._client = client
@@ -343,7 +331,7 @@ class GenAIFactory:
 
     @property
     def models(self) -> list[str]:
-        first = self.settings.model or DEFAULT_MODEL
+        first = self.settings.model or self.default_model
         rest = [m for m in self.settings.fallback_model_list if m != first]
         return [first, *rest]
 
@@ -385,8 +373,27 @@ class GenAIFactory:
             thinking_config=(types.ThinkingConfig(thinking_level=level.upper()) if level else None),
         )
 
+    async def prepare(self, turns: Sequence[Turn], system_instruction: str) -> Any:
+        """発言の並びを、API に送る形にする（再試行しても作り直さない）。"""
+        from google.genai import types
+
+        def part(item: str | MediaPart) -> Any:
+            if isinstance(item, MediaPart):
+                return types.Part.from_bytes(data=item.data, mime_type=item.mime_type)
+            return types.Part.from_text(text=item)
+
+        return [types.Content(role=role, parts=[part(i) for i in items]) for role, items in turns]
+
+    async def call_model(
+        self, model: str, prepared: Any, system_instruction: str, level: str | None
+    ) -> Any:
+        """モデルを1回呼ぶ。text と usage_metadata を持つものを返す。"""
+        return await self.client().aio.models.generate_content(
+            model=model, contents=prepared, config=self._config(system_instruction, level)
+        )
+
     async def generate(
-        self, contents: list[Any], system_instruction: str, level: str | None = None
+        self, turns: Sequence[Turn], system_instruction: str, level: str | None = None
     ) -> Any:
         """モデルを順に試す。各モデルで混雑などのときは待って再試行する。
 
@@ -395,17 +402,15 @@ class GenAIFactory:
         """
         per_try = max(self.settings.response_timeout_seconds / 3, 15.0)
         last: BaseException | None = None
+        prepared = await self.prepare(turns, system_instruction)
         for model in self.models:
             model_level = thinking.for_model(level, model) if level else None
-            config = self._config(system_instruction, model_level)
             for delay in RETRY_DELAYS:
                 if delay:
                     await asyncio.sleep(delay)
                 try:
                     return await asyncio.wait_for(
-                        self.client().aio.models.generate_content(
-                            model=model, contents=contents, config=config
-                        ),
+                        self.call_model(model, prepared, system_instruction, model_level),
                         timeout=per_try,
                     )
                 except Exception as e:
@@ -415,7 +420,6 @@ class GenAIFactory:
                             "%s は思考の量 %s を使えない。指定せずに送る", model, model_level
                         )
                         model_level = None
-                        config = self._config(system_instruction, None)
                         continue
                     if not is_retryable(e):
                         raise
@@ -427,6 +431,8 @@ class GenAIFactory:
 
 def _unsupported_thinking(exc: BaseException) -> bool:
     text = str(exc)
+    if "reasoning_effort" in text and getattr(exc, "status_code", None) == 400:
+        return True
     return "INVALID_ARGUMENT" in text and "hinking" in text
 
 

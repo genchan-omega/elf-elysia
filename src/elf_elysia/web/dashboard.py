@@ -240,7 +240,7 @@ class Dashboard:
                     icon_name="bolt",
                 ),
                 kpi(
-                    "推定額（有料枠なら）",
+                    "推定額" if s.backend == "meta" else "推定額（有料枠なら）",
                     f"${today.estimated_usd:.3f}",
                     sub=f"今月 ${month:.3f}",
                     icon_name="wallet",
@@ -329,7 +329,7 @@ class Dashboard:
             ),
             icon_name="calendar",
         )
-        note = "推定額は設定した単価からの計算。無料枠では実際の請求は無い"
+        note = "推定額は設定した単価からの計算。正確な額は、使っている API の管理画面で確認する"
         return await self.page(request, "使用量", note, body)
 
     # ---------------------------------------------------------------- ログ

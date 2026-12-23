@@ -60,9 +60,9 @@ done
 systemctl daemon-reload
 systemctl enable elf-bot.service
 
-if grep -qE '^ELF_DISCORD_TOKEN=.+' "$APP_DIR/.env" && grep -qE '^GEMINI_API_KEY=.+' "$APP_DIR/.env"; then
+if grep -qE '^ELF_DISCORD_TOKEN=.+' "$APP_DIR/.env" && grep -qE '^(GEMINI|MODEL)_API_KEY=.+' "$APP_DIR/.env"; then
   systemctl restart elf-bot.service
   echo "起動した。ログ: journalctl -u elf-bot -f"
 else
-  echo ".env に ELF_DISCORD_TOKEN と GEMINI_API_KEY を入れてから: sudo systemctl start elf-bot"
+  echo ".env に ELF_DISCORD_TOKEN と、使う API のキー（MODEL_API_KEY か GEMINI_API_KEY）を入れてから: sudo systemctl start elf-bot"
 fi

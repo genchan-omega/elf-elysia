@@ -320,7 +320,7 @@ class ElfBot(discord.Client):
                 size=att.size,
                 is_voice_message=message.flags.voice,
             )
-            decision = decide_attachment(info, max_bytes)
+            decision = decide_attachment(info, max_bytes, self.settings.backend)
             if not decision.accepted:
                 notes.append(decision.reason or f"{att.filename} は読めない")
                 continue

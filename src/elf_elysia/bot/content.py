@@ -6,7 +6,7 @@ import mimetypes
 from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 
-# Gemini が受け付ける主な形式。ここに無い形式は送らずに理由を伝える
+# モデルが受け付ける主な形式。ここに無い形式は送らずに理由を伝える
 SUPPORTED_PREFIXES = {
     "image/png": "image",
     "image/jpeg": "image",
@@ -30,6 +30,10 @@ SUPPORTED_PREFIXES = {
 }
 
 
+# 会話エンジンごとに、上のうち使えない形式
+UNSUPPORTED_BY_BACKEND = {"meta": frozenset({"image/heic", "image/heif"})}
+
+
 @dataclass(frozen=True)
 class AttachmentInfo:
     filename: str
@@ -46,14 +50,16 @@ class AttachmentDecision:
     reason: str | None = None
 
 
-def decide_attachment(info: AttachmentInfo, max_bytes: int) -> AttachmentDecision:
+def decide_attachment(
+    info: AttachmentInfo, max_bytes: int, backend: str = ""
+) -> AttachmentDecision:
     mime = (info.content_type or "").split(";")[0].strip().lower()
     if not mime:
         mime = mimetypes.guess_type(info.filename)[0] or ""
     if info.is_voice_message and not mime.startswith("audio/"):
         mime = "audio/ogg"
     kind = SUPPORTED_PREFIXES.get(mime)
-    if kind is None:
+    if kind is None or mime in UNSUPPORTED_BY_BACKEND.get(backend, ()):
         return AttachmentDecision(
             False, None, mime or None, f"{info.filename}（{mime or '形式不明'}）は未対応"
         )

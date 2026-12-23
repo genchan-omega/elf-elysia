@@ -1,6 +1,7 @@
 """会話エンジン（チャンネルごとの会話の管理）。
 
-実際にモデルを呼ぶ部分は2種類あり、settings.backend で選ぶ。
+実際にモデルを呼ぶ部分は3種類あり、settings.backend で選ぶ。
+- meta: Meta Model API（Muse Ember など。meta_backend.py）。Raspberry Pi 3 でも動く。
 - genai: Gemini API を直接呼ぶ（genai_backend.py）。Raspberry Pi 3 でも動く。既定。
 - antigravity: Antigravity SDK（このファイルの AntigravityFactory）。ハーネスが ARMv8.1 以上を要する。
 
@@ -254,7 +255,11 @@ def make_factory(settings: Settings) -> AgentFactory:
         from elf_elysia.genai_backend import GenAIFactory
 
         return GenAIFactory(settings)
-    raise ValueError(f"ELF_BACKEND は genai か antigravity: {settings.backend}")
+    if backend == "meta":
+        from elf_elysia.meta_backend import MetaFactory
+
+        return MetaFactory(settings)
+    raise ValueError(f"ELF_BACKEND は genai か meta か antigravity: {settings.backend}")
 
 
 def _to_antigravity(item: Any) -> Any:

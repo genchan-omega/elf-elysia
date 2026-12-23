@@ -48,6 +48,7 @@ def run_check(settings: Settings) -> int:
     print(f"data_dir         : {settings.data_dir}")
     print(f"discord token    : {'設定済み' if settings.discord_token else '未設定'}")
     print(f"gemini api key   : {'設定済み' if settings.gemini_api_key else '未設定'}")
+    print(f"meta api key     : {'設定済み' if settings.meta_api_key else '未設定'}")
     print(f"allowed users    : {sorted(settings.allowed_users) or '(制限なし)'}")
     print(f"tts_url          : {settings.tts_url or '(未設定)'}")
     print(f"today usage      : {usage.get()}")

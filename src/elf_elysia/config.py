@@ -59,15 +59,20 @@ class Settings(BaseSettings):
     gemini_api_key: SecretStr | None = Field(
         default=None, validation_alias=AliasChoices("GEMINI_API_KEY", "ELF_GEMINI_API_KEY")
     )
-    # None のときは SDK の既定モデルを使う
+    # Meta Model API のキー（LLM_ で始まる）。backend=meta で使う
+    meta_api_key: SecretStr | None = Field(
+        default=None, validation_alias=AliasChoices("MODEL_API_KEY", "ELF_META_API_KEY")
+    )
+    # None のときは会話エンジンごとの既定モデルを使う
     # 会話エンジン: genai（Gemini API を直接呼ぶ。Raspberry Pi 3 でも動く）
+    #              meta（Meta Model API。Muse Ember など。Raspberry Pi 3 でも動く）
     #              antigravity（Antigravity SDK。ハーネスが ARMv8.1 以上を要するため Pi 3 では動かない）
     backend: str = "genai"
     model: str | None = None
     # 混雑などで model が失敗したときに順に試す予備のモデル（カンマ区切り）
     fallback_models: str = ""
     # gemini-4-hydrogen は low / medium / high / xhigh（minimal は無い。2026-12-03 公式ページで確認）
-    # 思考の量。auto: メッセージの内容で毎回決める（backend=genai のみ）/ minimal・low・medium・high・xhigh: 固定
+    # 思考の量。auto: メッセージの内容で毎回決める（backend=genai・meta）/ minimal・low・medium・high・xhigh: 固定
     thinking_level: str = "auto"
     # auto のときの上限（費用と待ち時間を抑えるため）
     thinking_max: str = "high"

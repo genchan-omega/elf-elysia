@@ -12,6 +12,7 @@
 モデルによって受け付ける値が違う（2026-12-04 に実際の API で確認）。
 - gemini-3.5-flash-lite / gemini-3.1-flash-lite: minimal, low, medium, high（xhigh は 400 エラー）
 - gemini-4-hydrogen: low, medium, high, xhigh（公式のモデルページによる。minimal は無い）
+- muse-ember-1.1: minimal, low, medium, high, max（2026-12-23 に実際の API で確認。指定しないと max になる）
 受け付けない値は、近い値に寄せる。
 """
 
@@ -27,6 +28,8 @@ SUPPORTED: dict[str, tuple[str, ...]] = {
     "gemini-3.5-flash-lite": ("minimal", "low", "medium", "high"),
     "gemini-3.1-flash-lite": ("minimal", "low", "medium", "high"),
     "gemini-4-hydrogen": ("low", "medium", "high", "xhigh"),
+    # Meta の Muse。max もあるが、会話には長すぎるので使わない
+    "muse-": ("minimal", "low", "medium", "high"),
 }
 
 _HIGH_WORDS = (

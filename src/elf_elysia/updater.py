@@ -31,7 +31,8 @@ REPO_DIR = PROJECT_ROOT
 # 新しいコードが読み込めるかを確かめるときに import するモジュール
 CHECK_IMPORTS = (
     "import elf_elysia.bot.main, elf_elysia.bot.client, elf_elysia.engine, "
-    "elf_elysia.persona, elf_elysia.usage, elf_elysia.updater"
+    "elf_elysia.persona, elf_elysia.usage, elf_elysia.updater, "
+    "elf_elysia.genai_backend, elf_elysia.meta_backend, elf_elysia.web.dashboard, openai"
 )
 STEP_TIMEOUT = 900  # 1つの手順を待つ秒数（Pi 3 の uv sync は時間がかかることがある）
 OUTPUT_MAX_CHARS = 1500
