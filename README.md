@@ -221,7 +221,7 @@ journalctl -u elf-bot -f
    4. 新しいコードを読み込めるか（import できるか）と、設定に足りないもの（API キーなど）が無いかを別のプロセスで確かめる。
 4. 成功したら bot が自分で終了し、systemd（`Restart=always`）が新しいコードで起動し直す。戻ったら、`/update` を打った人にだけ見える返事で知らせる。
 
-最新のときも再起動したい場合は `/update restart:True`。解析結果（`data/style/`）は Git に入れないので、`deploy/scripts/push_style.sh` で送る。
+すでに最新のときは何もしない（再起動もしない）。`.env` だけを変えたときは、ラズパイで `sudo systemctl restart elf-bot` を実行する。解析結果（`data/style/`）は Git に入れないので、`deploy/scripts/push_style.sh` で送る。
 
 ## ダッシュボード（elysia.genchan-omega.dev）
 

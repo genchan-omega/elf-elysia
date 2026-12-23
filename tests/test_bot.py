@@ -262,7 +262,21 @@ def test_update_command_admin_only(settings, monkeypatch):
         owner = FakeInteraction(42)
         await bot.handle_update(owner)
         assert calls == [1] and any("すでに最新" in t for t in owner.sent)
-        assert not bot.restart_requested
+        assert not bot.restart_requested  # 最新なら再起動しない
+
+        async def fake_changed():
+            return updater.UpdateResult(
+                True, changed=True, old="abc", new="def", message="更新した"
+            )
+
+        async def fake_close():
+            calls.append("close")
+
+        monkeypatch.setattr(updater, "update", fake_changed)
+        monkeypatch.setattr(bot, "close", fake_close)
+        await bot.handle_update(FakeInteraction(42))
+        assert bot.restart_requested and calls[-1] == "close"
+        assert bot.tree.get_command("update").parameters == []
 
     asyncio.run(run())
 

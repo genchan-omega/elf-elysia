@@ -229,7 +229,7 @@ class ElfBot(discord.Client):
         return parent_id is not None and parent_id in talk
 
     # ------------------------------------------------------------------ 更新
-    async def handle_update(self, interaction: discord.Interaction, restart: bool = False) -> None:
+    async def handle_update(self, interaction: discord.Interaction) -> None:
         if not await self.is_admin(interaction.user):
             await interaction.response.send_message(
                 "このコマンドは bot の管理者だけが使えるの。", ephemeral=True
@@ -254,7 +254,7 @@ class ElfBot(discord.Client):
                     lines.append(f"…ほか {len(result.commits) - 15} 件")
             if result.output:
                 lines.append(f"```\n{result.output}\n```")
-            restarting = result.ok and (result.changed or restart)
+            restarting = result.ok and result.changed
             if restarting:
                 lines.append("再起動するわ。戻ったら、ここ（あなたにだけ見える返事）で知らせるね。")
             log.info(
@@ -498,8 +498,7 @@ class ElfBot(discord.Client):
 
         @self.tree.command(
             name="update",
-            description="GitHub の最新のコードに更新して、bot を再起動する（管理者のみ）",
+            description="GitHub に新しいコードがあれば更新して、bot を再起動する（管理者のみ）",
         )
-        @app_commands.describe(restart="最新のときも再起動する")
-        async def update_command(interaction: discord.Interaction, restart: bool = False) -> None:
-            await self.handle_update(interaction, restart)
+        async def update_command(interaction: discord.Interaction) -> None:
+            await self.handle_update(interaction)
