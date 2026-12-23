@@ -99,6 +99,13 @@ class Settings(BaseSettings):
     # キャッシュ済み入力の単価は通常入力の何倍か（gemini-4-hydrogen は $0.075 / $1.50 = 0.05）
     cached_input_ratio: float = 0.05
 
+    # --- ネット検索（backend=meta だけ） ---
+    web_search: bool = False
+    # 1つの返事で検索してよい回数（ページを開く操作も数える）
+    search_max_calls: int = Field(default=3, ge=1)
+    # 検索1,000回あたりの料金（USD）。トークン代とは別にかかる
+    price_search_per_1k: float = 2.5
+
     # --- 添付ファイル ---
     max_attachment_mb: float = 15.0
     max_attachments: int = 4

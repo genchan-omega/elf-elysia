@@ -349,6 +349,31 @@ def test_usage_command_requires_allowed_user(settings):
     asyncio.run(run())
 
 
+def test_status_is_recalculated_every_minute(settings, monkeypatch):
+    from elf_elysia.bot import client
+
+    async def run():
+        assert client.STATUS_INTERVAL == 60
+        bot, _ = make_bot(settings, FakeEngine())
+        waits, updates = [], []
+
+        async def fake_sleep(seconds):
+            waits.append(seconds)
+            if len(waits) > 3:
+                raise asyncio.CancelledError
+
+        async def update_status():
+            updates.append(1)
+
+        monkeypatch.setattr(client.asyncio, "sleep", fake_sleep)
+        monkeypatch.setattr(bot, "update_status", update_status)
+        with contextlib.suppress(asyncio.CancelledError):
+            await bot._status_loop()
+        assert waits == [60] * 4 and len(updates) == 3
+
+    asyncio.run(run())
+
+
 def test_status_shows_remaining_budget(settings, monkeypatch):
     from elf_elysia.usage import Prices, UsageStore
 

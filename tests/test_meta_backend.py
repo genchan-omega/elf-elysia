@@ -25,6 +25,7 @@ class FakeCompletions:
     def __init__(self):
         self.calls = []
         self.fail = []
+        self.replies = []  # 指定したら、この順に返す
 
     async def create(self, **kw):
         self.calls.append(kw)
@@ -36,7 +37,8 @@ class FakeCompletions:
             prompt_tokens_details=SimpleNamespace(cached_tokens=20),
             completion_tokens_details=SimpleNamespace(reasoning_tokens=30),
         )
-        msg = SimpleNamespace(content=f"返事{len(self.calls)}")
+        text = self.replies.pop(0) if self.replies else f"返事{len(self.calls)}"
+        msg = SimpleNamespace(content=text)
         return SimpleNamespace(
             choices=[SimpleNamespace(message=msg, finish_reason="stop")], usage=usage
         )
@@ -150,3 +152,33 @@ def test_heic_is_refused_only_for_meta():
 def test_make_factory(settings):
     settings.backend = "meta"
     assert isinstance(make_factory(settings), MetaFactory)
+
+
+def test_reply_with_stray_word_is_fixed_once(settings):
+    async def run():
+        factory, fake = make(settings)
+        conv = await factory("m-stray", "あなたは妖精エリ", True)
+        fake.replies = [
+            "画質を落としてみて。それ eas と、もうひとつ。",
+            "画質を落としてみて。それと、もうひとつ。",
+        ]
+        r = await conv.chat("[発言者: 艦長]\n動画が重い")
+        assert await r.text() == "画質を落としてみて。それと、もうひとつ。"
+        assert len(fake.calls) == 2
+        assert r.usage_metadata.prompt_token_count == 200  # 直した分も費用に数える
+        assert "eas" not in str(factory.store.messages("m-stray"))
+
+        # 直せなかったら、最初の返事を使う
+        fake.replies = ["あたしが犯인을見つけるわ。"]
+        original = fake.create
+
+        async def fail_second(**kw):
+            if len(fake.calls) >= 3:
+                raise FakeStatusError(400, "bad request")
+            return await original(**kw)
+
+        fake.create = fail_second
+        r = await conv.chat("[発言者: 艦長]\n原因は？")
+        assert await r.text() == "あたしが犯인을見つけるわ。"
+
+    asyncio.run(run())

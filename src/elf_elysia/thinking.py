@@ -5,7 +5,7 @@
 | 内容 | 思考の量 |
 | --- | --- |
 | 短いあいさつ・相づち（15文字以下で質問でない） | minimal |
-| ふつうの雑談 | low |
+| ふつうの雑談、短い調べ物の頼み | low |
 | 画像・音声などの添付、相談ごと、やや長い質問 | medium |
 | 計算・コード・理由や仕組みの説明・比較・計画、200文字以上の長文 | high |
 
@@ -68,6 +68,8 @@ _MEDIUM_WORDS = (
     "選ぶ",
     "迷って",
 )
+# 短くても、ネット検索を使えるように minimal にしない語
+_SEARCH_WORDS = ("調べ", "検索", "ググ", "最新", "ニュース", "天気", "値段", "価格", "発売")
 _MATH = re.compile(r"\d\s*[+\-×x*/÷^=]\s*\d|[√∫∑]")
 _QUESTION = re.compile(r"[?？]|(かな|かしら|ですか|ますか|の\?|なに|何|どこ|いつ|だれ|誰)")
 
@@ -102,6 +104,8 @@ def choose(text: str, has_media: bool) -> Decision:
     is_question = bool(_QUESTION.search(body))
     if is_question and n >= 40:
         return Decision("medium", "やや長い質問")
+    if any(w in body for w in _SEARCH_WORDS):
+        return Decision("low", "調べ物")
     if n <= 15 and not is_question:
         return Decision("minimal", "短い発言")
     return Decision("low", "雑談")

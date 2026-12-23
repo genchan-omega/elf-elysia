@@ -30,6 +30,7 @@ def _build(settings: Settings) -> tuple[PersonaStore, UsageStore, ChatEngine]:
             settings.price_input_per_mtok,
             settings.price_output_per_mtok,
             settings.cached_input_ratio,
+            settings.price_search_per_1k,
         ),
     )
     engine = ChatEngine(settings, persona, usage)

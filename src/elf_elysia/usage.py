@@ -20,11 +20,13 @@ class Prices:
     input_per_mtok: float
     output_per_mtok: float
     cached_input_ratio: float = 0.05
+    search_per_1k: float = 0.0  # ネット検索1,000回あたり（USD）
 
-    def estimate(self, prompt: int, cached: int, output: int) -> float:
+    def estimate(self, prompt: int, cached: int, output: int, searches: int = 0) -> float:
         uncached = max(prompt - cached, 0)
         cost_in = (uncached + cached * self.cached_input_ratio) * self.input_per_mtok
-        return (cost_in + output * self.output_per_mtok) / 1_000_000
+        tokens = (cost_in + output * self.output_per_mtok) / 1_000_000
+        return tokens + searches * self.search_per_1k / 1000
 
 
 @dataclass(frozen=True)
@@ -35,6 +37,7 @@ class DailyUsage:
     cached_tokens: int
     output_tokens: int
     estimated_usd: float
+    searches: int = 0
 
 
 def today_jst(now: datetime | None = None) -> str:
@@ -72,25 +75,34 @@ class UsageStore:
                 )
                 """
             )
+            # 検索の回数は後から足した列。前の版で作ったデータベースには無いので加える
+            columns = {row[1] for row in self._conn.execute("PRAGMA table_info(usage)")}
+            if "searches" not in columns:
+                self._conn.execute(
+                    "ALTER TABLE usage ADD COLUMN searches INTEGER NOT NULL DEFAULT 0"
+                )
             self._conn.commit()
 
-    def record(self, prompt: int, cached: int, output: int, day: str | None = None) -> float:
-        cost = self.prices.estimate(prompt, cached, output)
+    def record(
+        self, prompt: int, cached: int, output: int, day: str | None = None, searches: int = 0
+    ) -> float:
+        cost = self.prices.estimate(prompt, cached, output, searches)
         day = day or today_jst()
         with self._lock:
             self._conn.execute(
                 """
                 INSERT INTO usage (day, calls, prompt_tokens, cached_tokens, output_tokens,
-                                   estimated_usd)
-                VALUES (?, 1, ?, ?, ?, ?)
+                                   estimated_usd, searches)
+                VALUES (?, 1, ?, ?, ?, ?, ?)
                 ON CONFLICT(day) DO UPDATE SET
                     calls = calls + 1,
                     prompt_tokens = prompt_tokens + excluded.prompt_tokens,
                     cached_tokens = cached_tokens + excluded.cached_tokens,
                     output_tokens = output_tokens + excluded.output_tokens,
-                    estimated_usd = estimated_usd + excluded.estimated_usd
+                    estimated_usd = estimated_usd + excluded.estimated_usd,
+                    searches = searches + excluded.searches
                 """,
-                (day, prompt, cached, output, cost),
+                (day, prompt, cached, output, cost, searches),
             )
             self._conn.commit()
         return cost
@@ -99,7 +111,7 @@ class UsageStore:
         day = day or today_jst()
         with self._lock:
             row = self._conn.execute(
-                "SELECT calls, prompt_tokens, cached_tokens, output_tokens, estimated_usd "
+                "SELECT calls, prompt_tokens, cached_tokens, output_tokens, estimated_usd, searches "
                 "FROM usage WHERE day = ?",
                 (day,),
             ).fetchone()
@@ -116,8 +128,8 @@ class UsageStore:
         """記録のある日を新しい順に返す（最大 days 件）。"""
         with self._lock:
             rows = self._conn.execute(
-                "SELECT day, calls, prompt_tokens, cached_tokens, output_tokens, estimated_usd "
-                "FROM usage ORDER BY day DESC LIMIT ?",
+                "SELECT day, calls, prompt_tokens, cached_tokens, output_tokens, estimated_usd, "
+                "searches FROM usage ORDER BY day DESC LIMIT ?",
                 (days,),
             ).fetchall()
         return [DailyUsage(*r) for r in rows]

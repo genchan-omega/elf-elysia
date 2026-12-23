@@ -262,6 +262,7 @@ class Dashboard:
             ["モデル", s.model or "（既定）"],
             ["予備のモデル", ", ".join(s.fallback_model_list) or "なし"],
             ["思考の量", f"{s.thinking_level}（上限 {s.thinking_max}）"],
+            ["ネット検索", _search_label(s)],
             ["同時に開く会話", f"{engine.open_conversations} / {s.max_agents}"],
             ["会話用チャンネル", fmt_int(len(s.talk_channels)) + " 件"],
             ["応答する人", fmt_int(len(s.allowed_users)) + " 人" if s.allowed_users else "全員"],
@@ -318,6 +319,7 @@ class Dashboard:
                 fmt_int(d.prompt_tokens),
                 fmt_int(d.cached_tokens),
                 fmt_int(d.output_tokens),
+                fmt_int(d.searches),
                 f"${d.estimated_usd:.4f}",
             ]
             for d in days
@@ -325,9 +327,17 @@ class Dashboard:
         body = card("日ごとのトークン数（直近30日）", chart, icon_name="chart") + card(
             "日ごと",
             table(
-                ["日付（日本時間）", "呼び出し", "入力", "うちキャッシュ", "出力", "推定額"],
+                [
+                    "日付（日本時間）",
+                    "呼び出し",
+                    "入力",
+                    "うちキャッシュ",
+                    "出力",
+                    "検索",
+                    "推定額",
+                ],
                 rows,
-                num_cols={1, 2, 3, 4, 5},
+                num_cols={1, 2, 3, 4, 5, 6},
             ),
             icon_name="calendar",
         )
@@ -440,6 +450,7 @@ class Dashboard:
             ["モデル", s.model or "（既定）"],
             ["予備のモデル", ", ".join(s.fallback_model_list) or "なし"],
             ["思考の量", f"{s.thinking_level}（上限 {s.thinking_max}）"],
+            ["ネット検索", _search_label(s)],
             ["出力の上限", f"{fmt_int(s.max_output_tokens)} tok"],
             ["要約を始める入力の量", f"{fmt_int(s.compaction_tokens)} tok"],
             ["応答を待つ時間", f"{s.response_timeout_seconds:.0f} 秒"],
@@ -455,6 +466,12 @@ class Dashboard:
             icon_name="sparkles",
         )
         return await self.page(request, "設定", "config/persona.yaml と .env から", body)
+
+
+def _search_label(s: Any) -> str:
+    if s.backend != "meta" or not s.web_search:
+        return "使わない"
+    return f"使う（1つの返事で最大 {s.search_max_calls} 回）"
 
 
 def _kv(rows: list[list[str]]) -> str:

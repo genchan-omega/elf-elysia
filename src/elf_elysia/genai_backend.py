@@ -31,6 +31,7 @@ from typing import Any
 from elf_elysia import thinking
 from elf_elysia.bot.content import MediaPart, format_now
 from elf_elysia.config import Settings
+from elf_elysia.text import find_stray_words, format_sources
 
 log = logging.getLogger(__name__)
 
@@ -42,6 +43,16 @@ DEFAULT_MODEL = "gemini-3.5-flash-lite"
 KEEP_RECENT_MESSAGES = 8
 # 1つのモデルでの試行の待ち時間（秒）。最初は待たない
 RETRY_DELAYS = (0.0, 2.0, 5.0)
+# 外国語の切れ端が混ざった返事を直すときの指示
+FIX_INSTRUCTION = (
+    "あなたは日本語の校正者である。渡された返事には、意味の通らない外国語の切れ端が"
+    "混ざっている疑いがある。切れ端なら、消すか自然な日本語に直す。正しい製品名や技術用語なら、"
+    "そのまま残す。ほかの部分は、口調も内容も変えない。直した返事の全文だけを書く。"
+)
+NO_SEARCH_NOTE = (
+    "## ネット検索\nこの返事では、ネット検索を使えない。"
+    "知っている範囲で答え、最新かどうか分からないことは、そう伝える。"
+)
 SUMMARY_INSTRUCTION = (
     "あなたは会話の記録係である。次の会話を、後で会話を続けるための覚え書きとして日本語で要約する。"
     "相手について分かったこと（呼び方、好み、予定、悩み）、話題、約束したことを箇条書きで残す。"
@@ -213,6 +224,7 @@ class _Usage:
     candidates_token_count: int = 0
     thoughts_token_count: int = 0
     thinking_level: str = ""
+    search_calls: int = 0
 
     def add(self, meta: Any) -> None:
         if meta is None:
@@ -221,6 +233,7 @@ class _Usage:
         self.cached_content_token_count += int(getattr(meta, "cached_content_token_count", 0) or 0)
         self.candidates_token_count += int(getattr(meta, "candidates_token_count", 0) or 0)
         self.thoughts_token_count += int(getattr(meta, "thoughts_token_count", 0) or 0)
+        self.search_calls += int(getattr(meta, "search_calls", 0) or 0)
 
 
 class _PendingReply:
@@ -265,10 +278,20 @@ class GenAIConversation:
         has_media = any(isinstance(i, MediaPart) for i in items)
         decision = f.decide_level("\n".join(saved_text), has_media)
         log.info("思考の量: %s（%s）", decision.level, decision.reason)
-        response = await f.generate(turns, self._system_instruction(), decision.level)
+        system = self._system_instruction()
+        started = time.monotonic()
+        search = f.can_search(decision.level, has_media)
+        response = await f.generate(turns, system, decision.level, search)
         usage.thinking_level = decision.level
         usage.add(response.usage_metadata)
         text = (response.text or "").strip()
+
+        conversation = "\n".join(i for _, part in turns for i in part if isinstance(i, str))
+        stray = find_stray_words(text, conversation)
+        if stray:
+            log.warning("返事に外国語の切れ端らしい語があるため、1回だけ直す: %s", stray)
+            left = f.settings.response_timeout_seconds - (time.monotonic() - started) - 5
+            text = await self._fix_stray(text, stray, conversation, usage, left)
 
         f.store.append(self.conv_id, "user", "\n".join(saved_text))
         # 返事が空でも model の発言を残し、履歴が user と model の交互になるようにする
@@ -277,7 +300,32 @@ class GenAIConversation:
         f.store.set_last_prompt_tokens(
             self.conv_id, int(getattr(meta, "prompt_token_count", 0) or 0)
         )
-        return text, usage
+        # 出典は表示だけに使い、履歴には残さない（毎回の入力が増えるため）
+        sources = format_sources(getattr(response, "sources", ())) if text else ""
+        return text + sources, usage
+
+    async def _fix_stray(
+        self, text: str, stray: list[str], conversation: str, usage: _Usage, timeout: float
+    ) -> str:
+        """切れ端だけを直した返事を返す。検索はやり直さない。直せなければ元の返事を返す。"""
+        if timeout < 5:
+            return text
+        body = f"疑いのある語: {'、'.join(stray)}\n\n返事:\n{text}"
+        try:
+            response = await asyncio.wait_for(
+                self._f.generate([("user", [body])], FIX_INSTRUCTION, "low"), timeout
+            )
+        except Exception as e:
+            log.warning("直せなかったので、元の返事を使う（%s）", _short(e))
+            return text
+        usage.add(response.usage_metadata)
+        fixed = (response.text or "").strip()
+        # 要約や説明に変わっていないかを、長さで確かめる
+        if not len(text) * 0.5 <= len(fixed) <= len(text) * 1.3:
+            return text
+        if len(find_stray_words(fixed, conversation)) > len(stray):
+            return text
+        return fixed
 
     def _system_instruction(self) -> str:
         """人物設定に、いまの日時と、これまでの会話の覚え書きを足す（送るたびに作り直す）。"""
@@ -364,6 +412,18 @@ class GenAIFactory:
             return thinking.Decision(capped, f"{decision.reason}（上限 {capped}）")
         return decision
 
+    def can_search(self, level: str, has_media: bool) -> bool:
+        """この返事でネット検索を使えるか。対応する会話エンジンだけが True を返す。"""
+        return False
+
+    def search_note(self, search: bool) -> str:
+        """system instructions に足す、ネット検索についての説明。"""
+        return NO_SEARCH_NOTE
+
+    def per_try_timeout(self, search: bool) -> float:
+        """1回の呼び出しを待つ秒数。検索するときは時間がかかるので長くする。"""
+        return max(self.settings.response_timeout_seconds / (2 if search else 3), 15.0)
+
     def _config(self, system_instruction: str, level: str | None) -> Any:
         from google.genai import types
 
@@ -373,7 +433,9 @@ class GenAIFactory:
             thinking_config=(types.ThinkingConfig(thinking_level=level.upper()) if level else None),
         )
 
-    async def prepare(self, turns: Sequence[Turn], system_instruction: str) -> Any:
+    async def prepare(
+        self, turns: Sequence[Turn], system_instruction: str, search: bool = False
+    ) -> Any:
         """発言の並びを、API に送る形にする（再試行しても作り直さない）。"""
         from google.genai import types
 
@@ -385,7 +447,12 @@ class GenAIFactory:
         return [types.Content(role=role, parts=[part(i) for i in items]) for role, items in turns]
 
     async def call_model(
-        self, model: str, prepared: Any, system_instruction: str, level: str | None
+        self,
+        model: str,
+        prepared: Any,
+        system_instruction: str,
+        level: str | None,
+        search: bool = False,
     ) -> Any:
         """モデルを1回呼ぶ。text と usage_metadata を持つものを返す。"""
         return await self.client().aio.models.generate_content(
@@ -393,16 +460,30 @@ class GenAIFactory:
         )
 
     async def generate(
-        self, turns: Sequence[Turn], system_instruction: str, level: str | None = None
+        self,
+        turns: Sequence[Turn],
+        system_instruction: str,
+        level: str | None = None,
+        search: bool | None = None,
     ) -> Any:
         """モデルを順に試す。各モデルで混雑などのときは待って再試行する。
 
         level はモデルごとに受け付ける値へ寄せる。それでも「この思考の量は使えない」と
         言われた場合（一覧に無いモデルなど）は、思考の量を指定せずに送り直す。
+
+        search は、会話なら True か False（検索の可否をモデルに伝える）、要約などの内部の処理なら None。
+        検索ありの呼び出しが時間切れか 400 で失敗したら、検索なしで送り直す。
         """
-        per_try = max(self.settings.response_timeout_seconds / 3, 15.0)
         last: BaseException | None = None
-        prepared = await self.prepare(turns, system_instruction)
+
+        async def build(use_search: bool) -> tuple[str, Any]:
+            system = system_instruction
+            if search is not None:
+                system += "\n\n" + self.search_note(use_search)
+            return system, await self.prepare(turns, system, use_search)
+
+        searching = bool(search)
+        system, prepared = await build(searching)
         for model in self.models:
             model_level = thinking.for_model(level, model) if level else None
             for delay in RETRY_DELAYS:
@@ -410,8 +491,8 @@ class GenAIFactory:
                     await asyncio.sleep(delay)
                 try:
                     return await asyncio.wait_for(
-                        self.call_model(model, prepared, system_instruction, model_level),
-                        timeout=per_try,
+                        self.call_model(model, prepared, system, model_level, searching),
+                        timeout=self.per_try_timeout(searching),
                     )
                 except Exception as e:
                     last = e
@@ -421,12 +502,21 @@ class GenAIFactory:
                         )
                         model_level = None
                         continue
+                    if searching and _search_failed(e):
+                        log.warning("検索ありの呼び出しに失敗した（%s）。検索なしで送る", _short(e))
+                        searching = False
+                        system, prepared = await build(False)
+                        continue
                     if not is_retryable(e):
                         raise
                     log.warning("%s が一時的に失敗した（%s）。再試行する", model, _short(e))
             log.warning("%s をあきらめて次のモデルを試す", model)
         assert last is not None
         raise last
+
+
+def _search_failed(exc: BaseException) -> bool:
+    return isinstance(exc, TimeoutError) or getattr(exc, "status_code", None) == 400
 
 
 def _unsupported_thinking(exc: BaseException) -> bool:

@@ -57,6 +57,7 @@ class Reply:
     cached_tokens: int = 0
     output_tokens: int = 0
     estimated_usd: float = 0.0
+    searches: int = 0
 
 
 class BudgetExceeded(Exception):
@@ -177,8 +178,9 @@ class ChatEngine:
         output = int(getattr(usage_meta, "candidates_token_count", 0) or 0) + int(
             getattr(usage_meta, "thoughts_token_count", 0) or 0
         )
-        cost = self.usage.record(prompt, cached, output)
-        return Reply(text.strip(), prompt, cached, output, cost)
+        searches = int(getattr(usage_meta, "search_calls", 0) or 0)
+        cost = self.usage.record(prompt, cached, output, searches=searches)
+        return Reply(text.strip(), prompt, cached, output, cost, searches)
 
     async def _get_or_open(self, key: str) -> _Entry:
         prompt = self.persona.system_prompt

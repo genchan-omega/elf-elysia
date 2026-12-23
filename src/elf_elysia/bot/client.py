@@ -33,8 +33,8 @@ from elf_elysia.tts.client import TTSClient, TTSUnavailable
 
 log = logging.getLogger(__name__)
 
-# 残高の表示を確かめ直す間隔（秒）。返事のたびにも確かめるので、主に月が変わったときのため
-STATUS_INTERVAL = 600
+# 残高の表示を計算し直す間隔（秒）。返事のたびにも計算し、表示が変わるときだけ Discord に送る
+STATUS_INTERVAL = 60
 
 BUDGET_MESSAGE = (
     "ごめんなさい、今日はおしゃべりの上限に達しちゃったみたい。また明日、続きを聞かせてね♪"
@@ -322,11 +322,12 @@ class ElfBot(discord.Client):
             else:
                 await message.channel.send(chunk)
         log.info(
-            "応答した key=%s 入力=%d(キャッシュ%d) 出力=%d 推定$%.4f",
+            "応答した key=%s 入力=%d(キャッシュ%d) 出力=%d 検索=%d 推定$%.4f",
             key,
             reply.prompt_tokens,
             reply.cached_tokens,
             reply.output_tokens,
+            reply.searches,
             reply.estimated_usd,
         )
         await self.update_status()
@@ -411,6 +412,7 @@ class ElfBot(discord.Client):
             msg = (
                 f"{u.day}（日本時間）: 呼び出し {u.calls}回 / 入力 {u.prompt_tokens:,} tok"
                 f"（うちキャッシュ {u.cached_tokens:,}）/ 出力 {u.output_tokens:,} tok / "
+                f"検索 {u.searches}回 / "
                 f"推定 ${u.estimated_usd:.3f}（上限 ${self.settings.daily_budget_usd:.2f}）\n"
                 f"今月の推定: ${self.engine.usage.month_usd():.3f}"
                 f"（上限 ${self.settings.monthly_budget_usd:.2f}）\n"
