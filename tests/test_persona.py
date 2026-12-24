@@ -49,6 +49,7 @@ def test_mix_fewshots_alternates():
     seed = [FewShot(reply=x) for x in "abcd"]
     assert "".join(s.reply for s in mix_fewshots(lines, seed)) == "AaBbcd"
     assert mix_fewshots([], seed) == seed
+    assert mix_fewshots([FewShot(reply="b")], seed) == seed  # 同じ文は二重に入れない
 
 
 def test_address_for_default():

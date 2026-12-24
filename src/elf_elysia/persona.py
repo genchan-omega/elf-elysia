@@ -89,7 +89,12 @@ def load_fewshots(path: Path, limit: int) -> list[FewShot]:
 
 
 def mix_fewshots(lines: list[FewShot], seed: list[FewShot]) -> list[FewShot]:
-    """ゲームの台詞と手書きの例文を交互に並べる。片方が余ったら、残りを後ろに続ける。"""
+    """集めた台詞と persona.yaml の例文を交互に並べる。片方が余ったら、残りを後ろに続ける。
+
+    同じ台詞が両方にあるときは、persona.yaml のほうだけを使う。
+    """
+    written = {shot.reply for shot in seed}
+    lines = [shot for shot in lines if shot.reply not in written]
     mixed: list[FewShot] = []
     for line, own in zip_longest(lines, seed):
         mixed.extend(shot for shot in (line, own) if shot is not None)
@@ -224,7 +229,7 @@ class PersonaStore:
         self._prompt = build_system_prompt(persona, stats, shots)
         self._signature = sig
         log.info(
-            "キャラクター設定を読み込んだ（統計: %s、例文: ゲームの台詞%d件と手書き%d件）",
+            "キャラクター設定を読み込んだ（統計: %s、例文: 集めた台詞%d件と人格ファイル%d件）",
             "あり" if stats else "なし",
             len(shots),
             len(persona.fewshot_seed),
