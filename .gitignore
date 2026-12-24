@@ -11,7 +11,9 @@ wheels/
 
 # elf-elysia
 .env
-data/
+# data/ には会話履歴・ログ・録画が入るので載せない。例文と統計（data/style/）だけ載せる
+/data/*
+!/data/style/
 .python/
 .pytest_cache/
 .ruff_cache/

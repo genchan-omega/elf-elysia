@@ -26,7 +26,7 @@
 │  elf-bot.service        Discord bot 本体      │──── Meta Model API（または Gemini API）
 │  elf-notify@.service    失敗時に Discord 通知  │
 └───────▲───────────────────────┬──────────────┘
-        │ push_style.sh          │ HTTP /tts（読み上げ。使う場合のみ）
+        │ git push → /update     │ HTTP /tts（読み上げ。使う場合のみ）
         │（style_stats.json,     │
         │  fewshot.jsonl）       ▼
 ┌───────┴──────────────┐  ┌──────────────────────────────┐
@@ -164,7 +164,7 @@ uv run elf-corpus fewshot -n 40
 4. `uv run elf-corpus fetch` で取り込む（複製せず、リンクを張る）。
 5. `uv run elf-corpus run-all --skip-separate --device cpu` で、文字起こし → 話者判定 → 頻度解析 → 例文選定を順に行う。BGM が入った録画は `--skip-separate` を外す。
 6. `uv run elf-corpus status` で各段階の件数を確認する。
-7. `deploy/scripts/push_style.sh <ユーザー>@<ラズパイ>` で解析結果をラズパイへ送る。bot は再起動なしで次の発言から使う。
+7. `data/style/` を commit して push し、Discord で `/update` を実行すると、ラズパイに届く。
 8. 音声合成を学習する場合は、`uv run elf-corpus export-tts` で学習データ（`wavs/` と `esd.list`）を書き出し、GPUサーバーへ送る。
 
 取得元の利用規約と権利については [docs/bottlenecks.md の「権利・規約」](docs/bottlenecks.md#g-権利規約) を先に読む。
@@ -223,7 +223,7 @@ journalctl -u elf-bot -f
    4. 新しいコードを読み込めるか（import できるか）と、設定に足りないもの（API キーなど）が無いかを別のプロセスで確かめる。
 4. 成功したら bot が自分で終了し、systemd（`Restart=always`）が新しいコードで起動し直す。戻ったら、`/update` を打った人にだけ見える返事で知らせる。
 
-すでに最新のときは何もしない（再起動もしない）。`.env` だけを変えたときは、ラズパイで `sudo systemctl restart elf-bot` を実行する。解析結果（`data/style/`）は Git に入れないので、`deploy/scripts/push_style.sh` で送る。
+すでに最新のときは何もしない（再起動もしない）。`.env` だけを変えたときは、ラズパイで `sudo systemctl restart elf-bot` を実行する。解析結果（`data/style/`）も Git に入っているので、push と `/update` で届く。`data/` のほかの場所は Git に入れない。
 
 ## ダッシュボード（elysia.genchan-omega.dev）
 

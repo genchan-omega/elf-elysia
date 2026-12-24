@@ -66,3 +66,12 @@ def test_invalid_user_id_message(settings):
     settings.__dict__.pop("allowed_users", None)
     with pytest.raises(InvalidIdError, match="ELF_ALLOWED_USER_IDS"):
         _ = settings.allowed_users
+
+
+def test_committed_style_files_are_valid():
+    """data/style/ は push と /update でラズパイに届くので、壊れたファイルを載せない。"""
+    style = PROJECT_ROOT / "data" / "style"
+    rows = [json.loads(x) for x in (style / "fewshot.jsonl").read_text("utf-8").splitlines() if x]
+    assert rows and all(row["text"].strip() for row in rows)
+    if (style / "style_stats.json").exists():
+        assert json.loads((style / "style_stats.json").read_text("utf-8"))["n_sentences"] > 0
