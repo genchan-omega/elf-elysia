@@ -1,7 +1,14 @@
 import json
+import re
 
 from elf_elysia.config import PROJECT_ROOT
-from elf_elysia.persona import FewShot, Persona, PersonaStore, build_system_prompt
+from elf_elysia.persona import (
+    FewShot,
+    Persona,
+    PersonaStore,
+    build_system_prompt,
+    load_fewshots,
+)
 
 
 def test_prompt_contains_rules_and_only_given_examples():
@@ -65,3 +72,12 @@ def test_committed_style_files_are_valid():
     assert rows and all(row["text"].strip() for row in rows)
     if (style / "style_stats.json").exists():
         assert json.loads((style / "style_stats.json").read_text("utf-8"))["n_sentences"] > 0
+
+
+def test_no_ojousama_tone_in_the_real_settings():
+    """丁寧語に「わ」「の」を付ける言い方を、例文に入れず、規則で止める（2027-01-01 ユーザーの指示）。"""
+    shots = load_fewshots(PROJECT_ROOT / "data" / "style" / "fewshot.jsonl", 100)
+    polite = re.compile(r"(です|ます|ません|ました|でした)(わ|の|こと|って)|ましてよ|ございま")
+    assert shots and not [s.reply for s in shots if polite.search(s.reply)]
+    rules = Persona.from_yaml(PROJECT_ROOT / "config" / "persona.yaml").speech_rules
+    assert any("お嬢様" in r for r in rules)
