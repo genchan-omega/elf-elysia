@@ -55,6 +55,8 @@ class Settings(BaseSettings):
     admin_user_ids: str = ""
     # メンションなしでも応答するチャンネル
     channel_ids: str = ""
+    # 上のチャンネルで、会話の流れを見て参加するかを決める。False なら、自分宛ての可能性がある発言全てに返事をする
+    join_by_context: bool = True
     # スラッシュコマンドを即時登録するサーバー。空ならグローバル登録
     guild_ids: str = ""
 

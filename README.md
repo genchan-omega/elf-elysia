@@ -49,6 +49,7 @@
 | `src/elf_elysia/engine.py` | 会話の管理（チャンネルごとの会話、同時数の上限、費用の上限）と Antigravity 版 |
 | `src/elf_elysia/genai_backend.py` | Gemini API を直接呼ぶ版と、meta 版と共通の処理（履歴の保存、要約、再試行、予備のモデル） |
 | `src/elf_elysia/meta_backend.py` | Meta Model API（Muse Ember）を呼ぶ版 |
+| `src/elf_elysia/bot/attention.py` | 会話の流れを見て参加するかを決めるための記録と質問 |
 | `src/elf_elysia/updater.py` | `/update` の中身（GitHub から更新、失敗したら元に戻す） |
 | `src/elf_elysia/persona.py` | `config/persona.yaml` と解析結果から system instructions を組み立てる |
 | `src/elf_elysia/usage.py` | トークン使用量の記録、1日・1か月の推定費用の上限 |
@@ -123,17 +124,31 @@ uv run elf-bot
 
 Discord bot として起動する。bot にメンションするか、DM を送るか、`ELF_CHANNEL_IDS` のチャンネルで話しかける。
 
+### 返事をするかどうか
+
+| 発言 | 動き |
+| --- | --- |
+| メンション、エリへの返信、DM | 必ず返事をする |
+| 会話用のチャンネル（`ELF_CHANNEL_IDS` とその中のスレッド）で、名前（エリ）を呼ぶ | 必ず返事をする |
+| 会話用のチャンネルで、ほかの人や bot へのメンション・返信 | 返事をしない（名前が入っていても同じ） |
+| 会話用のチャンネルの、そのほかの発言 | 直前の会話をモデルに見せて、参加するかを決める |
+| ほかの bot の発言 | 会話用のチャンネルでメンションされたときだけ、短く返事をする。続けて2回まで。人が発言すると、また返事をする |
+| 会話用でないチャンネルの発言 | メンションか返信がなければ、読まない |
+
+返事をしなかった発言も、チャンネルごとに直近の12件まで覚えておき、次に返事をするときに一緒に渡す。判定と返事のために、許可したユーザーとほかの bot の発言が API に送られる。許可していない人の発言は送らない。
+判定の基準は `src/elf_elysia/bot/attention.py` の `JUDGE_INSTRUCTION` にある。判定をやめるときは、`config/bot.env` の `ELF_JOIN_BY_CONTEXT` を false にする。
+
 ### スラッシュコマンド
+
+名前と説明は `src/elf_elysia/bot/command_names.py` で変えられる。処理は `src/elf_elysia/bot/client.py` にある。
 
 | コマンド | 内容 |
 | --- | --- |
 | `/elf reset` | このチャンネルの会話履歴を消す |
 | `/elf mute` / `/elf unmute` | 黙らせる / また話してもらう。すべてのチャンネルと DM に効き、再起動や `/update` のあとも `/elf unmute` まで続く。黙っている間の発言は API に送らず、会話履歴にも残らない |
-| `/elf usage` | 今日と今月のトークン使用量と推定費用 |
-| `/elf join` / `/elf leave` | ボイスチャンネルに入る / 出る（`ELF_TTS_URL` が必要） |
-| `/elf speak enabled:true/false` | 返事の自動読み上げを切り替える |
-| `/elf say text:...` | 指定した文を読み上げる（音声合成の確認用） |
-| `/elf prompt` | 現在の system instructions の先頭を表示する |
+| `/update` | GitHub から更新して再起動する（管理者のみ） |
+
+使用量と費用はダッシュボードで見る。ボイスチャンネルの操作（join・leave・speak・say）と、usage・prompt は使わないので外した（2027-01-01）。戻すときは、コミット `920db99` の `client.py` を参照する。
 
 ## 話し言葉の収集と解析
 

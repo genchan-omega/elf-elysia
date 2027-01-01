@@ -35,6 +35,9 @@ from elf_elysia.usage import UsageStore
 
 log = logging.getLogger(__name__)
 
+# 会話に参加するかの判定を待つ秒数
+JUDGE_TIMEOUT = 20.0
+
 _NAMESPACE = uuid.UUID("6f1f5c1e-2a8b-4c55-9d0e-0e1f2a3b4c5d")
 
 
@@ -150,6 +153,23 @@ class ChatEngine:
                 raise
             entry.last_used = time.monotonic()
             return self._account(text, getattr(response, "usage_metadata", None))
+
+    async def judge(self, instruction: str, body: str) -> str | None:
+        """人格も履歴も使わない短い判定。モデルの答えを返す。対応しない会話エンジンなら None。
+
+        上限に達しているときは空文字を返す（モデルを呼ばない）。
+        """
+        generate = getattr(self._factory, "generate", None)
+        if generate is None:
+            return None
+        if self.usage.over_monthly_budget(
+            self.settings.monthly_budget_usd
+        ) or self.usage.over_budget(self.settings.daily_budget_usd):
+            return ""
+        response = await asyncio.wait_for(
+            generate([("user", [body])], instruction, "low"), JUDGE_TIMEOUT
+        )
+        return self._account(response.text or "", response.usage_metadata).text
 
     async def reset(self, key: str) -> None:
         """会話履歴を捨てて、新しい会話を始める。"""

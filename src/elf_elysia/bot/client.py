@@ -5,13 +5,24 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from typing import Any
+from typing import Any, Literal
 
 import aiohttp
 import discord
 from discord import app_commands
 
 from elf_elysia import updater
+from elf_elysia.bot import command_names as names
+from elf_elysia.bot.attention import (
+    BOT_NOTE,
+    JUDGE_INSTRUCTION,
+    MAX_BOT_TURNS,
+    Line,
+    Room,
+    called_by_name,
+    heard_block,
+    wants_to_join,
+)
 from elf_elysia.bot.content import (
     AttachmentInfo,
     build_header,
@@ -78,6 +89,7 @@ class ElfBot(discord.Client):
         self.update_lock = asyncio.Lock()  # /update を同時に2つ動かさない
         self.restart_requested = False  # /update で更新したら、終了後に起動し直す
         self.muted = settings.mute_file.exists()  # /elf mute の間は、どこでも返事をしない
+        self.rooms: dict[int, Room] = {}  # 会話用のチャンネルで聞いた、最近の発言
         self.dashboard: Any = None
         self._status_text: str | None = None
         self._status_task: asyncio.Task[None] | None = None
@@ -199,31 +211,80 @@ class ElfBot(discord.Client):
             r.id == role_id for r in getattr(message, "role_mentions", [])
         )
 
-    def _should_respond(self, message: discord.Message) -> bool:
-        if message.author.bot or self.user is None:
-            return False
+    def _route(self, message: discord.Message) -> Literal["reply", "judge", "ignore"]:
+        """reply: 必ず返事をする / judge: 会話の流れを見て決める / ignore: 返事をしない。"""
+        if self.user is None or message.author.id == self.user.id:
+            return "ignore"
+        if message.author.bot:
+            # ほかの bot には、会話用のチャンネルでメンションされたときだけ返事をする
+            if self._in_talk_channel(message) and self._mentions_me(message):
+                if self._room(message).bot_turns < MAX_BOT_TURNS:
+                    return "reply"
+                log.info("bot への返事が続いたため、人が話すまで休む")
+            return "ignore"
         if not self._is_allowed(message.author):
             log.info(
                 "許可されていないユーザーの発言を無視した (user_id=%s)。ELF_ALLOWED_USER_IDS を確認する",
                 message.author.id,
             )
-            return False
-        if message.guild is None:
-            return True
-        if self._mentions_me(message):
-            return True
+            return "ignore"
+        if message.guild is None or self._mentions_me(message):
+            return "reply"
         ref = message.reference
         replied = ref.resolved if ref and isinstance(ref.resolved, discord.Message) else None
         if replied is not None and replied.author.id == self.user.id:
-            return True
+            return "reply"
         if self._in_talk_channel(message):
             # 会話用のチャンネルでも、他の人（Oniya などの bot を含む）に向けた発言には割り込まない
             if replied is not None or any(m.id != self.user.id for m in message.mentions):
                 log.debug("他の人に向けた発言のため無視した (channel=%s)", message.channel.id)
-                return False
-            return True
+                return "ignore"
+            if not self.settings.join_by_context or called_by_name(message.content):
+                return "reply"
+            return "judge"
         log.debug("メンションも返信も無いため無視した (channel=%s)", message.channel.id)
-        return False
+        return "ignore"
+
+    def _room(self, message: discord.Message) -> Room:
+        return self.rooms.setdefault(message.channel.id, Room())
+
+    def _hear(self, message: discord.Message) -> Line | None:
+        """会話用のチャンネルの発言を覚える。許可されていない人の発言は覚えない。"""
+        if self.user is None or not self._in_talk_channel(message):
+            return None
+        author = message.author
+        is_me = author.id == self.user.id
+        if not (is_me or author.bot or self._is_allowed(author)):
+            return None
+        room = self._room(message)
+        if not author.bot and not is_me:
+            room.bot_turns = 0
+        # clean_content は、メンションを ID ではなく名前で表した本文
+        words = [getattr(message, "clean_content", None) or message.content]
+        words += [f"[添付: {a.filename}]" for a in message.attachments]
+        text = " ".join(w for w in words if w)
+        if not text:
+            return None
+        return room.hear(author.display_name, text, is_bot=author.bot, is_me=is_me)
+
+    async def _decide_to_join(self, message: discord.Message, line: Line | None) -> bool:
+        """会話の流れをモデルに見せて、参加するかを決める。決められなければ黙っている。"""
+        if line is None:
+            return False
+        try:
+            answer = await self.engine.judge(
+                JUDGE_INSTRUCTION, self._room(message).judge_body(line)
+            )
+        except Exception as e:
+            log.warning("参加するかの判定に失敗したため、返事をしない（%s）", type(e).__name__)
+            return False
+        join = True if answer is None else wants_to_join(answer)
+        log.info(
+            "会話の流れから%s (channel=%s)",
+            "参加する" if join else "見守る",
+            message.channel.id,
+        )
+        return join
 
     def _in_talk_channel(self, message: discord.Message) -> bool:
         """ELF_CHANNEL_IDS のチャンネルか、その中のスレッド。"""
@@ -297,10 +358,17 @@ class ElfBot(discord.Client):
 
     # ------------------------------------------------------------------ 受信
     async def on_message(self, message: discord.Message) -> None:
-        if not self._should_respond(message):
+        # 黙っている間の発言は、覚えず、判定にも送らない
+        line = None if self.muted else self._hear(message)
+        route = self._route(message)
+        if route == "ignore":
             return
         if self.muted:
             log.info("/elf mute で黙っているため、返事をしない (channel=%s)", message.channel.id)
+            return
+        if route == "judge" and not await self._decide_to_join(message, line):
+            return
+        if self.muted:  # 判定している間に /elf mute された
             return
         assert self.user is not None
         text = strip_bot_mention(message.content, self.user.id, self._self_role_id(message))
@@ -311,8 +379,15 @@ class ElfBot(discord.Client):
             return
 
         is_voice = message.flags.voice
-        address = self.persona.address_for(message.author.id)
-        header = build_header(message.author.display_name, address, is_voice, notes)
+        name = message.author.display_name
+        address = name if message.author.bot else self.persona.address_for(message.author.id)
+        header = build_header(name, address, is_voice, notes)
+        if message.author.bot:
+            self._room(message).bot_turns += 1
+            header += "\n" + BOT_NOTE
+        heard = [x for x in self._room(message).before(line) if not x.told] if line else []
+        if heard:
+            header += "\n" + heard_block(heard)
         quoted = self._quoted_text(message)
         body = header + (f"\n[返信先の発言: {quoted}]" if quoted else "") + "\n" + (text or "")
         parts: list[Any] = [body.strip(), *content]
@@ -338,6 +413,8 @@ class ElfBot(discord.Client):
             await self._reply(message, text)
             return
 
+        for x in [*heard, line] if line else []:
+            x.told = True
         if not reply.text:
             reply.text = "……ふふっ、なんて言おうか迷っちゃった。もう一度聞かせて？"
         for i, chunk in enumerate(split_message(reply.text)):
@@ -412,11 +489,9 @@ class ElfBot(discord.Client):
 
     # ------------------------------------------------------------------ コマンド
     def _register_commands(self) -> None:
-        group = app_commands.Group(name="elf", description="エリとの会話の操作")
+        group = app_commands.Group(**names.ELF)
 
-        @group.command(
-            name="reset", description="このチャンネルの会話履歴を消して、新しく話し始める"
-        )
+        @group.command(**names.RESET)
         async def reset(interaction: discord.Interaction) -> None:
             if not self._is_allowed(interaction.user):
                 await interaction.response.send_message("権限がない", ephemeral=True)
@@ -427,9 +502,10 @@ class ElfBot(discord.Client):
                 else f"ch-{interaction.channel_id}"
             )
             await self.engine.reset(key)
+            self.rooms.pop(interaction.channel_id or 0, None)
             await interaction.response.send_message("新しくお話ししましょ♪", ephemeral=True)
 
-        @group.command(name="mute", description="エリを黙らせる（/elf unmute を使うまで続く）")
+        @group.command(**names.MUTE)
         async def mute(interaction: discord.Interaction) -> None:
             if not self._is_allowed(interaction.user):
                 await interaction.response.send_message("権限がない", ephemeral=True)
@@ -438,7 +514,7 @@ class ElfBot(discord.Client):
             log.info("/elf mute by %s", interaction.user)
             await interaction.response.send_message(MUTE_MESSAGE, ephemeral=True)
 
-        @group.command(name="unmute", description="黙らせたエリに、また話してもらう")
+        @group.command(**names.UNMUTE)
         async def unmute(interaction: discord.Interaction) -> None:
             if not self._is_allowed(interaction.user):
                 await interaction.response.send_message("権限がない", ephemeral=True)
@@ -447,109 +523,8 @@ class ElfBot(discord.Client):
             log.info("/elf unmute by %s", interaction.user)
             await interaction.response.send_message(UNMUTE_MESSAGE, ephemeral=True)
 
-        @group.command(name="usage", description="今日と今月のトークン使用量と推定費用")
-        async def usage(interaction: discord.Interaction) -> None:
-            if not self._is_allowed(interaction.user):
-                await interaction.response.send_message("権限がない", ephemeral=True)
-                return
-            u = self.engine.usage.get()
-            msg = (
-                f"{u.day}（日本時間）: 呼び出し {u.calls}回 / 入力 {u.prompt_tokens:,} tok"
-                f"（うちキャッシュ {u.cached_tokens:,}）/ 出力 {u.output_tokens:,} tok / "
-                f"検索 {u.searches}回 / "
-                f"推定 ${u.estimated_usd:.3f}（上限 ${self.settings.daily_budget_usd:.2f}）\n"
-                f"今月の推定: ${self.engine.usage.month_usd():.3f}"
-                f"（上限 ${self.settings.monthly_budget_usd:.2f}）\n"
-                f"開いている会話: {self.engine.open_conversations}"
-            )
-            await interaction.response.send_message(msg, ephemeral=True)
-
-        @group.command(
-            name="join", description="あなたがいるボイスチャンネルに入り、返事を読み上げる"
-        )
-        async def join(interaction: discord.Interaction) -> None:
-            if not self._is_allowed(interaction.user):
-                await interaction.response.send_message("権限がない", ephemeral=True)
-                return
-            member = interaction.user
-            state = getattr(member, "voice", None)
-            if not isinstance(member, discord.Member) or state is None or state.channel is None:
-                await interaction.response.send_message(
-                    "先にボイスチャンネルに入ってね", ephemeral=True
-                )
-                return
-            if self.tts is None:
-                await interaction.response.send_message(
-                    "音声合成サーバー（ELF_TTS_URL）が未設定です", ephemeral=True
-                )
-                return
-            await interaction.response.defer(ephemeral=True)
-            await self.voice.join(state.channel)
-            await interaction.followup.send(f"{state.channel.name} に入ったわ♪", ephemeral=True)
-
-        @group.command(name="leave", description="ボイスチャンネルから出る")
-        async def leave(interaction: discord.Interaction) -> None:
-            if not self._is_allowed(interaction.user):
-                await interaction.response.send_message("権限がない", ephemeral=True)
-                return
-            if interaction.guild is None:
-                await interaction.response.send_message("サーバー内で使ってね", ephemeral=True)
-                return
-            left = await self.voice.leave(interaction.guild.id)
-            await interaction.response.send_message(
-                "またね♪" if left else "ボイスチャンネルには入っていないわ", ephemeral=True
-            )
-
-        @group.command(name="speak", description="返事の自動読み上げを切り替える")
-        @app_commands.describe(enabled="読み上げるかどうか")
-        async def speak(interaction: discord.Interaction, enabled: bool) -> None:
-            if not self._is_allowed(interaction.user):
-                await interaction.response.send_message("権限がない", ephemeral=True)
-                return
-            gv = self.voice.get(interaction.guild.id) if interaction.guild else None
-            if gv is None:
-                await interaction.response.send_message("先に /elf join してね", ephemeral=True)
-                return
-            gv.auto_speak = enabled
-            await interaction.response.send_message(
-                f"読み上げを{'オン' if enabled else 'オフ'}にしたわ", ephemeral=True
-            )
-
-        @group.command(
-            name="say", description="指定した文をエリの声で読み上げる（音声合成の確認用）"
-        )
-        async def say(interaction: discord.Interaction, text: str) -> None:
-            if not self._is_allowed(interaction.user) or interaction.guild is None:
-                await interaction.response.send_message("使えません", ephemeral=True)
-                return
-            if self.voice.get(interaction.guild.id) is None or self.tts is None:
-                await interaction.response.send_message("先に /elf join してね", ephemeral=True)
-                return
-            if self.muted:
-                await interaction.response.send_message(
-                    "いまは黙っているの。先に `/elf unmute` してね", ephemeral=True
-                )
-                return
-            await interaction.response.send_message("読み上げるわね", ephemeral=True)
-            await self._speak(interaction.guild.id, text)
-
-        @group.command(name="prompt", description="現在の system instructions の要約（確認用）")
-        async def prompt(interaction: discord.Interaction) -> None:
-            if not self._is_allowed(interaction.user):
-                await interaction.response.send_message("権限がない", ephemeral=True)
-                return
-            sp = self.persona.system_prompt
-            head = sp[:1500] + ("\n…（省略）" if len(sp) > 1500 else "")
-            await interaction.response.send_message(
-                f"hash={self.persona.prompt_hash} / {len(sp)}文字\n```\n{head}\n```",
-                ephemeral=True,
-            )
-
         self.tree.add_command(group)
 
-        @self.tree.command(
-            name="update",
-            description="GitHub に新しいコードがあれば更新して、bot を再起動する（管理者のみ）",
-        )
+        @self.tree.command(**names.UPDATE)
         async def update_command(interaction: discord.Interaction) -> None:
             await self.handle_update(interaction)

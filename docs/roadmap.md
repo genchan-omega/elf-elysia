@@ -47,7 +47,7 @@
 2. `uv run elf-bot --cli` で、端末上で会話して口調を確認する。
 3. 画像・ボイスメッセージ・PDF を Discord で送り、内容を理解して返事することを確認する。
 4. README の「ラズパイへの配置と更新」に従ってラズパイに配置し、`journalctl -u elf-bot -f` でログを見る。Pi 3 ではメモリ使用量（`systemctl status elf-bot` の Memory）と、最初の返事までの時間を測る。
-5. `/elf usage` で1日の費用を見て、`ELF_DAILY_BUDGET_USD` と `ELF_COMPACTION_TOKENS` を調整する。
+5. ダッシュボードで1日の費用を見て、`ELF_DAILY_BUDGET_USD` と `ELF_COMPACTION_TOKENS` を調整する。
 6. Gemini API を前払いにし、毎月の入金額と `ELF_MONTHLY_BUDGET_USD` を同じ値にする。AI Studio の Spend ページでプロジェクトの月の上限も設定する（B2）。
 
 ## 段階2: 少量の実データで口調を合わせる
@@ -77,7 +77,7 @@
 1. 読み上げ（bot → ボイスチャンネル）
    1. `elf-corpus export-tts` で学習データを書き出し、手で雑音の多い区間を除く（E1）。
    2. GPT-SoVITS で追加学習する（少量データ向け）。データが30分以上集まったら Style-Bert-VITS2 も比べる。
-   3. GPU サーバーで合成エンジンと `elf-tts-server` を動かし、`/elf join` → `/elf say` で確認する。
+   3. GPU サーバーで合成エンジンと `elf-tts-server` を動かし、`/elf join` → `/elf say` で確認する（2つとも外してあるので、先に戻す）。
    4. 返事を文ごとに区切って合成・再生し、待ち時間を短くする（E3）。
    5. LLM に文ごとの感情を出させ、合成のスタイルに渡す（E5）。
 2. 聞き取り（ボイスチャンネル → bot）

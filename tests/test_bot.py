@@ -4,6 +4,7 @@ import asyncio
 import contextlib
 from types import SimpleNamespace
 
+from elf_elysia.bot import command_names as names
 from elf_elysia.bot.client import (
     BUDGET_MESSAGE,
     BUSY_MESSAGE,
@@ -23,6 +24,14 @@ class FakeEngine:
         self.reply_text = reply_text
         self.raise_budget = raise_budget
         self.error = error
+        self.judged = []
+        self.answer = "はい"
+
+    async def judge(self, instruction, body):
+        self.judged.append(body)
+        if isinstance(self.answer, Exception):
+            raise self.answer
+        return self.answer
 
     async def reply(self, key, parts):
         self.calls.append((key, parts))
@@ -71,6 +80,8 @@ def make_message(
     channel_id=555,
     parent_id=None,
     reply_to=None,
+    bot=False,
+    name="ゆーざ",
 ):
     replies = []
     channel = FakeChannel(channel_id)
@@ -81,7 +92,7 @@ def make_message(
 
     msg = SimpleNamespace(
         content=content,
-        author=SimpleNamespace(id=author_id, bot=False, display_name="ゆーざ"),
+        author=SimpleNamespace(id=author_id, bot=bot, display_name=name),
         guild=SimpleNamespace(id=9, self_role=SimpleNamespace(id=777)) if guild else None,
         channel=channel,
         mentions=list(mentions),
@@ -278,7 +289,7 @@ def test_update_command_admin_only(settings, monkeypatch):
         monkeypatch.setattr(bot, "close", fake_close)
         await bot.handle_update(FakeInteraction(42))
         assert bot.restart_requested and calls[-1] == "close"
-        assert bot.tree.get_command("update").parameters == []
+        assert bot.tree.get_command(names.UPDATE["name"]).parameters == []
 
     asyncio.run(run())
 
@@ -338,12 +349,12 @@ def test_talk_channel_threads_and_others(settings):
     asyncio.run(run())
 
 
-def test_usage_command_requires_allowed_user(settings):
+def test_reset_command_requires_allowed_user(settings):
     async def run():
         settings.allowed_user_ids = "42"
         settings.__dict__.pop("allowed_users", None)
         bot, _ = make_bot(settings, FakeEngine())
-        cmd = bot.tree.get_command("elf").get_command("usage")
+        cmd = bot.tree.get_command(names.ELF["name"]).get_command(names.RESET["name"])
         stranger = FakeInteraction(7)
         await cmd.callback(stranger)
         assert stranger.sent == ["権限がない"]
@@ -418,8 +429,8 @@ def test_mute_until_unmute(settings):
     async def run():
         engine = FakeEngine()
         bot, _ = make_bot(settings, engine)
-        elf = bot.tree.get_command("elf")
-        mute, unmute = elf.get_command("mute"), elf.get_command("unmute")
+        elf = bot.tree.get_command(names.ELF["name"])
+        mute, unmute = elf.get_command(names.MUTE["name"]), elf.get_command(names.UNMUTE["name"])
         assert mute.parameters == [] and unmute.parameters == []
 
         await unmute.callback(FakeInteraction(1))  # 黙っていないときに使っても壊れない
@@ -436,7 +447,7 @@ def test_mute_until_unmute(settings):
         assert replies == [] and engine.calls == []
 
         i = FakeInteraction(1)
-        await bot.tree.get_command("elf").get_command("unmute").callback(i)
+        await bot.tree.get_command(names.ELF["name"]).get_command(names.UNMUTE["name"]).callback(i)
         assert i.sent == [UNMUTE_MESSAGE]
         await bot.on_message(msg)
         assert replies == ["ふふっ、こんにちは♪"]
@@ -481,10 +492,14 @@ def test_mute_requires_allowed_user(settings):
         settings.allowed_user_ids = "42"
         settings.__dict__.pop("allowed_users", None)
         bot, _ = make_bot(settings, FakeEngine())
-        for name, before in (("mute", False), ("unmute", True)):
+        for command, before in ((names.MUTE, False), (names.UNMUTE, True)):
             bot.set_muted(before)
             stranger = FakeInteraction(7)
-            await bot.tree.get_command("elf").get_command(name).callback(stranger)
+            await (
+                bot.tree.get_command(names.ELF["name"])
+                .get_command(command["name"])
+                .callback(stranger)
+            )
             assert stranger.sent == ["権限がない"] and bot.muted is before
 
     asyncio.run(run())
