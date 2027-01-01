@@ -44,6 +44,10 @@ BUSY_MESSAGE = "いま向こう側がとっても混んでるみたい。少し�
 RATE_LIMIT_MESSAGE = (
     "ちょっとおしゃべりしすぎちゃったみたい。1分くらい休んでから、また話しかけてね♪"
 )
+MUTE_MESSAGE = (
+    "わかったわ。静かにしてるわね。また話したくなったら、`/elf unmute` で呼んでちょうだい。"
+)
+UNMUTE_MESSAGE = "やっとお話しできるわ！ 何の話から始めましょうか。"
 ERROR_MESSAGE = "あら…ちょっと調子が悪いみたい。少し時間をおいて、もう一度話しかけてくれる？"
 
 
@@ -73,6 +77,7 @@ class ElfBot(discord.Client):
         self.tree = app_commands.CommandTree(self)
         self.update_lock = asyncio.Lock()  # /update を同時に2つ動かさない
         self.restart_requested = False  # /update で更新したら、終了後に起動し直す
+        self.muted = settings.mute_file.exists()  # /elf mute の間は、どこでも返事をしない
         self.dashboard: Any = None
         self._status_text: str | None = None
         self._status_task: asyncio.Task[None] | None = None
@@ -274,16 +279,35 @@ class ElfBot(discord.Client):
                 self.restart_requested = True
                 await self.close()
 
+    # ------------------------------------------------------------------ 黙る・再開する
+    def set_muted(self, muted: bool) -> None:
+        """黙る・再開するを切り替える。ファイルにも残し、再起動しても続くようにする。"""
+        self.muted = muted
+        if muted:
+            self.settings.mute_file.parent.mkdir(parents=True, exist_ok=True)
+            self.settings.mute_file.touch()
+            self.voice.silence()
+        else:
+            self.settings.mute_file.unlink(missing_ok=True)
+
+    async def _reply(self, message: discord.Message, text: str) -> None:
+        # 返事を作っている間に /elf mute されたら、できあがった返事も送らない
+        if not self.muted:
+            await message.reply(text, mention_author=False)
+
     # ------------------------------------------------------------------ 受信
     async def on_message(self, message: discord.Message) -> None:
         if not self._should_respond(message):
+            return
+        if self.muted:
+            log.info("/elf mute で黙っているため、返事をしない (channel=%s)", message.channel.id)
             return
         assert self.user is not None
         text = strip_bot_mention(message.content, self.user.id, self._self_role_id(message))
         content, notes = await self._collect_attachments(message)
         if not text and not content:
             if notes:
-                await message.reply("、".join(notes) + "みたい。", mention_author=False)
+                await self._reply(message, "、".join(notes) + "みたい。")
             return
 
         is_voice = message.flags.voice
@@ -299,7 +323,7 @@ class ElfBot(discord.Client):
                 reply = await self.engine.reply(key, parts)
         except BudgetExceeded as e:
             text = MONTHLY_BUDGET_MESSAGE if e.period == "month" else BUDGET_MESSAGE
-            await message.reply(text, mention_author=False)
+            await self._reply(message, text)
             return
         except Exception as e:
             log.exception("応答の生成に失敗した (key=%s)", key)
@@ -311,15 +335,15 @@ class ElfBot(discord.Client):
                 text = BUSY_MESSAGE
             else:
                 text = ERROR_MESSAGE
-            await message.reply(text, mention_author=False)
+            await self._reply(message, text)
             return
 
         if not reply.text:
             reply.text = "……ふふっ、なんて言おうか迷っちゃった。もう一度聞かせて？"
         for i, chunk in enumerate(split_message(reply.text)):
             if i == 0:
-                await message.reply(chunk, mention_author=False)
-            else:
+                await self._reply(message, chunk)
+            elif not self.muted:
                 await message.channel.send(chunk)
         log.info(
             "応答した key=%s 入力=%d(キャッシュ%d) 出力=%d 検索=%d 推定$%.4f",
@@ -372,7 +396,7 @@ class ElfBot(discord.Client):
 
     # ------------------------------------------------------------------ 音声
     async def _speak(self, guild_id: int, text: str) -> None:
-        if self.tts is None:
+        if self.tts is None or self.muted:
             return
         line = normalize_for_tts(text, self.settings.tts_max_chars)
         if not line:
@@ -381,6 +405,8 @@ class ElfBot(discord.Client):
             audio = await self.tts.synthesize(line)
         except TTSUnavailable as exc:
             log.warning("音声合成を飛ばした: %s", exc)
+            return
+        if self.muted:
             return
         self.voice.enqueue(guild_id, audio)
 
@@ -402,6 +428,24 @@ class ElfBot(discord.Client):
             )
             await self.engine.reset(key)
             await interaction.response.send_message("新しくお話ししましょ♪", ephemeral=True)
+
+        @group.command(name="mute", description="エリを黙らせる（/elf unmute を使うまで続く）")
+        async def mute(interaction: discord.Interaction) -> None:
+            if not self._is_allowed(interaction.user):
+                await interaction.response.send_message("権限がない", ephemeral=True)
+                return
+            self.set_muted(True)
+            log.info("/elf mute by %s", interaction.user)
+            await interaction.response.send_message(MUTE_MESSAGE, ephemeral=True)
+
+        @group.command(name="unmute", description="黙らせたエリに、また話してもらう")
+        async def unmute(interaction: discord.Interaction) -> None:
+            if not self._is_allowed(interaction.user):
+                await interaction.response.send_message("権限がない", ephemeral=True)
+                return
+            self.set_muted(False)
+            log.info("/elf unmute by %s", interaction.user)
+            await interaction.response.send_message(UNMUTE_MESSAGE, ephemeral=True)
 
         @group.command(name="usage", description="今日と今月のトークン使用量と推定費用")
         async def usage(interaction: discord.Interaction) -> None:
@@ -480,6 +524,11 @@ class ElfBot(discord.Client):
                 return
             if self.voice.get(interaction.guild.id) is None or self.tts is None:
                 await interaction.response.send_message("先に /elf join してね", ephemeral=True)
+                return
+            if self.muted:
+                await interaction.response.send_message(
+                    "いまは黙っているの。先に `/elf unmute` してね", ephemeral=True
+                )
                 return
             await interaction.response.send_message("読み上げるわね", ephemeral=True)
             await self._speak(interaction.guild.id, text)

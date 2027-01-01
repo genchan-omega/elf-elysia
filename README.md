@@ -128,6 +128,7 @@ Discord bot として起動する。bot にメンションするか、DM を送�
 | コマンド | 内容 |
 | --- | --- |
 | `/elf reset` | このチャンネルの会話履歴を消す |
+| `/elf mute` / `/elf unmute` | 黙らせる / また話してもらう。すべてのチャンネルと DM に効き、再起動や `/update` のあとも `/elf unmute` まで続く。黙っている間の発言は API に送らず、会話履歴にも残らない |
 | `/elf usage` | 今日と今月のトークン使用量と推定費用 |
 | `/elf join` / `/elf leave` | ボイスチャンネルに入る / 出る（`ELF_TTS_URL` が必要） |
 | `/elf speak enabled:true/false` | 返事の自動読み上げを切り替える |

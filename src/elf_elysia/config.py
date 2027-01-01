@@ -199,6 +199,11 @@ class Settings(BaseSettings):
         return self.data_dir / "restart.json"
 
     @property
+    def mute_file(self) -> Path:
+        """/elf mute の間だけ置くファイル。再起動しても黙ったままにするため。"""
+        return self.data_dir / "state" / "muted"
+
+    @property
     def state_db(self) -> Path:
         return self.data_dir / "state" / "bot.sqlite3"
 

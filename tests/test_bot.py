@@ -8,7 +8,9 @@ from elf_elysia.bot.client import (
     BUDGET_MESSAGE,
     BUSY_MESSAGE,
     MONTHLY_BUDGET_MESSAGE,
+    MUTE_MESSAGE,
     RATE_LIMIT_MESSAGE,
+    UNMUTE_MESSAGE,
     ElfBot,
 )
 from elf_elysia.engine import BudgetExceeded, Reply
@@ -406,5 +408,100 @@ def test_status_shows_remaining_budget(settings, monkeypatch):
         monkeypatch.setattr(bot, "change_presence", broken)
         bot._status_text = None
         await bot.update_status()  # 失敗しても例外を出さない
+
+    asyncio.run(run())
+
+
+def test_mute_until_unmute(settings):
+    """/elf mute の間は API も呼ばず、起動し直しても /elf unmute まで黙っている。"""
+
+    async def run():
+        engine = FakeEngine()
+        bot, _ = make_bot(settings, engine)
+        elf = bot.tree.get_command("elf")
+        mute, unmute = elf.get_command("mute"), elf.get_command("unmute")
+        assert mute.parameters == [] and unmute.parameters == []
+
+        await unmute.callback(FakeInteraction(1))  # 黙っていないときに使っても壊れない
+        for _ in range(2):  # 続けて2回使っても同じ
+            i = FakeInteraction(1)
+            await mute.callback(i)
+            assert i.sent == [MUTE_MESSAGE]
+        msg, replies, _ = make_message("やあ", guild=False)
+        await bot.on_message(msg)
+        assert replies == [] and engine.calls == []
+
+        bot, _ = make_bot(settings, engine)  # 起動し直す
+        await bot.on_message(msg)
+        assert replies == [] and engine.calls == []
+
+        i = FakeInteraction(1)
+        await bot.tree.get_command("elf").get_command("unmute").callback(i)
+        assert i.sent == [UNMUTE_MESSAGE]
+        await bot.on_message(msg)
+        assert replies == ["ふふっ、こんにちは♪"]
+        assert not make_bot(settings, engine)[0].muted
+
+    asyncio.run(run())
+
+
+def test_mute_stops_reply_in_progress(settings):
+    """返事を作っている途中や、分けて送っている途中で黙らせたら、残りを送らない。"""
+
+    async def run():
+        for error in (None, RuntimeError("503")):
+            bot, _ = make_bot(settings, FakeEngine(error=error))
+            original = bot.engine.reply
+
+            async def reply(key, parts, bot=bot, original=original):
+                bot.set_muted(True)
+                return await original(key, parts)
+
+            bot.engine.reply = reply
+            msg, replies, channel = make_message("やあ", guild=False)
+            await bot.on_message(msg)
+            assert replies == [] and channel.sent == []
+            bot.set_muted(False)
+
+        bot, _ = make_bot(settings, FakeEngine(reply_text="あ。" * 3000))
+        msg, _, channel = make_message("長く話して", guild=False)
+
+        async def first_chunk(text, mention_author=False):
+            bot.set_muted(True)
+
+        msg.reply = first_chunk
+        await bot.on_message(msg)
+        assert channel.sent == []
+
+    asyncio.run(run())
+
+
+def test_mute_requires_allowed_user(settings):
+    async def run():
+        settings.allowed_user_ids = "42"
+        settings.__dict__.pop("allowed_users", None)
+        bot, _ = make_bot(settings, FakeEngine())
+        for name, before in (("mute", False), ("unmute", True)):
+            bot.set_muted(before)
+            stranger = FakeInteraction(7)
+            await bot.tree.get_command("elf").get_command(name).callback(stranger)
+            assert stranger.sent == ["権限がない"] and bot.muted is before
+
+    asyncio.run(run())
+
+
+def test_mute_stops_voice(settings):
+    from elf_elysia.bot.voice import GuildVoice
+
+    async def run():
+        bot, _ = make_bot(settings, FakeEngine())
+        stopped = []
+        gv = GuildVoice.__new__(GuildVoice)
+        gv.voice_client = SimpleNamespace(stop=lambda: stopped.append(1))
+        gv.queue = asyncio.Queue()
+        gv.queue.put_nowait(b"wav")
+        bot.voice._guilds[9] = gv
+        bot.set_muted(True)
+        assert stopped == [1] and gv.queue.empty()
 
     asyncio.run(run())

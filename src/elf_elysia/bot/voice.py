@@ -56,6 +56,13 @@ class GuildVoice:
         finally:
             path.unlink(missing_ok=True)
 
+    def silence(self) -> None:
+        """再生中の音声を止め、順番待ちの音声を捨てる。"""
+        while not self.queue.empty():
+            self.queue.get_nowait()
+            self.queue.task_done()
+        self.voice_client.stop()
+
     async def close(self) -> None:
         self._task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
@@ -102,6 +109,10 @@ class VoiceManager:
             log.warning("再生待ちが多いため音声を捨てた")
             return False
         return True
+
+    def silence(self) -> None:
+        for gv in self._guilds.values():
+            gv.silence()
 
     async def close(self) -> None:
         for gid in list(self._guilds):
