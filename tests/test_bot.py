@@ -90,12 +90,12 @@ def make_message(
     bot=False,
     name="ゆーざ",
 ):
-    replies = []
     channel = FakeChannel(channel_id)
     channel.parent_id = parent_id
+    replies = channel.sent
 
     async def reply(text, mention_author=False):
-        replies.append(text)
+        raise AssertionError("返信の形では送らない")
 
     msg = SimpleNamespace(
         content=content,
@@ -184,8 +184,7 @@ def test_long_reply_is_split(settings):
         bot, _ = make_bot(settings, engine)
         msg, replies, channel = make_message("長く話して", guild=False)
         await bot.on_message(msg)
-        assert len(replies) == 1 and len(channel.sent) >= 1
-        assert all(len(x) <= 2000 for x in replies + channel.sent)
+        assert len(replies) >= 2 and all(len(x) <= 2000 for x in replies)
 
     asyncio.run(run())
 
@@ -313,14 +312,28 @@ def test_update_command_admin_only(settings, monkeypatch):
     asyncio.run(run())
 
 
-def replied_message(author_id, content="前の発言\n2行目"):
+def replied_message(
+    author_id,
+    content="前の発言\n2行目",
+    name="だれか",
+    bot=False,
+    attachments=(),
+    reply_to=None,
+    mid=1,
+):
     from unittest import mock
 
     import discord
 
     m = mock.Mock(spec=discord.Message)
-    m.author = SimpleNamespace(id=author_id)
-    m.content = content
+    m.id = mid
+    m.author = SimpleNamespace(id=author_id, display_name=name, bot=bot)
+    m.content = m.clean_content = content
+    m.attachments = list(attachments)
+    m.embeds, m.mentions, m.role_mentions, m.guild = [], [], [], None
+    m.channel = SimpleNamespace(id=555)
+    m.flags = SimpleNamespace(voice=False)
+    m.reference = reply_to
     return m
 
 
@@ -346,9 +359,12 @@ def test_talk_channel_threads_and_others(settings):
         await bot.on_message(to_oniya)
         assert r3 == []
 
+        # 話している最中の相手が、他の人の発言に返信したときは、判定に任せる
+        engine.answer = "いいえ"
         reply_other, r4, _ = make_message("それな", reply_to=replied_message(12345))
         await bot.on_message(reply_other)
-        assert r4 == []
+        assert r4 == [] and len(engine.judged) == 3
+        engine.answer = "はい"
 
         # 他の人宛てでも、エリへのメンションがあれば返事をする
         both, r5, _ = make_message("<@999> <@12345> 二人ともどう思う？", mentions=[me, other_user])
@@ -363,7 +379,7 @@ def test_talk_channel_threads_and_others(settings):
         await bot.on_message(reply_me)
         assert r7 == ["ふふっ、こんにちは♪"]
         # 返信先の改行は1行に詰める
-        assert "[返信先の発言: 前の発言 2行目]" in engine.calls[-1][1][0]
+        assert "[返信先の発言（エリ）: 前の発言 2行目]" in engine.calls[-1][1][0]
 
     asyncio.run(run())
 
@@ -496,12 +512,13 @@ def test_mute_stops_reply_in_progress(settings):
         bot, _ = make_bot(settings, FakeEngine(reply_text="あ。" * 3000))
         msg, _, channel = make_message("長く話して", guild=False)
 
-        async def first_chunk(text, mention_author=False):
+        async def first_chunk(text):
+            channel.sent.append(text)
             bot.set_muted(True)
 
-        msg.reply = first_chunk
+        channel.send = first_chunk
         await bot.on_message(msg)
-        assert channel.sent == []
+        assert len(channel.sent) == 1
 
     asyncio.run(run())
 

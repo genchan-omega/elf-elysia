@@ -241,6 +241,7 @@ def test_only_the_chosen_thread(settings):
             msg, replies, _ = make_message(text, channel_id=20, parent_id=10)
             await bot.on_message(msg)
             assert len(replies) == 1
+            bot.rooms[20].interrupted()  # 続きの発言とみなさず、判定させる
         assert len(engine.judged) == 1
         assert engine.said == (1, "夜ごはん何がいいかな？")
 

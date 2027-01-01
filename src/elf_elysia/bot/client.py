@@ -15,12 +15,14 @@ from elf_elysia import updater
 from elf_elysia.bot import command_names as names
 from elf_elysia.bot.attention import (
     BOT_NOTE,
+    CALLED_NOTE,
     JUDGE_INSTRUCTION,
     MAX_BOT_TURNS,
     Line,
     Room,
     called_by_name,
     heard_block,
+    one_line,
     wants_to_join,
 )
 from elf_elysia.bot.confirm import ConfirmView
@@ -48,6 +50,10 @@ log = logging.getLogger(__name__)
 
 # 残高の表示を計算し直す間隔（秒）。返事のたびにも計算し、表示が変わるときだけ Discord に送る
 STATUS_INTERVAL = 60
+# 返信をさかのぼって読む件数と、1件の長さ（直接の返信先、それより前）
+MAX_REPLY_DEPTH = 5
+MAX_QUOTE_CHARS = 1000
+MAX_OLDER_QUOTE_CHARS = 300
 
 BUDGET_MESSAGE = (
     "ごめんなさい、今日はおしゃべりの上限に達しちゃったみたい。また明日、続きを聞かせてね♪"
@@ -80,6 +86,18 @@ def conversation_key(message: discord.Message) -> str:
     if message.guild is None:
         return f"dm-{message.author.id}"
     return f"ch-{message.channel.id}"
+
+
+def message_text(message: Any) -> str:
+    """発言の中身を文字で表す。リンクの見出しなどの埋め込みと、添付の名前も入れる。"""
+    # clean_content は、メンションを ID ではなく名前で表した本文
+    words = [getattr(message, "clean_content", None) or message.content]
+    for e in getattr(message, "embeds", None) or []:
+        about = " / ".join(x for x in (e.title, e.description, e.url) if x)
+        if about:
+            words.append(f"[埋め込み: {about}]")
+    words += [f"[添付: {a.filename}]" for a in message.attachments]
+    return " ".join(w for w in words if w)
 
 
 class ElfBot(discord.Client):
@@ -225,6 +243,12 @@ class ElfBot(discord.Client):
             r.id == role_id for r in getattr(message, "role_mentions", [])
         )
 
+    def _addresses_others(self, message: discord.Message) -> bool:
+        """本文で、エリ以外の人にメンションしているか。"""
+        # message.mentions には、返信で通知される相手も入る。本文に書かれたものだけを数える
+        ids = {m.id for m in message.mentions} - {getattr(self.user, "id", None)}
+        return any(f"<@{i}>" in message.content or f"<@!{i}>" in message.content for i in ids)
+
     def _route(self, message: discord.Message) -> Literal["reply", "judge", "ignore"]:
         """reply: 必ず返事をする / judge: 会話の流れを見て決める / ignore: 返事をしない。"""
         if self.user is None or message.author.id == self.user.id:
@@ -247,20 +271,77 @@ class ElfBot(discord.Client):
             return "ignore"
         if message.guild is None or self._mentions_me(message):
             return "reply"
-        ref = message.reference
-        replied = ref.resolved if ref and isinstance(ref.resolved, discord.Message) else None
+        replied = self._replied(message)
         if replied is not None and replied.author.id == self.user.id:
             return "reply"
         if self._in_talk_channel(message):
+            talking = self._room(message).talking_with(message.author.id)
+            named = called_by_name(message.content)
             # 会話用のチャンネルでも、他の人（Oniya などの bot を含む）に向けた発言には割り込まない
-            if replied is not None or any(m.id != self.user.id for m in message.mentions):
+            others = self._addresses_others(message)
+            # 自分の発言への返信は、前の話の続きなので、他の人宛てとはみなさない
+            if replied is not None and replied.author.id != message.author.id:
+                # 他の人の発言への返信でも、エリに「これを見て」と頼んでいる場合がある
+                about_me = talking or named or self._mentions_me(replied)
+                if not others and about_me and self.settings.join_by_context:
+                    return "judge"
+                others = True
+            if others:
                 log.debug("他の人に向けた発言のため無視した (channel=%s)", message.channel.id)
                 return "ignore"
-            if not self.settings.join_by_context or called_by_name(message.content):
+            if not self.settings.join_by_context or named or talking:
                 return "reply"
             return "judge"
         log.debug("メンションも返信も無いため無視した (channel=%s)", message.channel.id)
         return "ignore"
+
+    @staticmethod
+    def _replied(message: discord.Message) -> discord.Message | None:
+        """直接の返信先。Discord が一緒に送ってくるので、取りに行かなくてよい。"""
+        ref = message.reference
+        return ref.resolved if ref and isinstance(ref.resolved, discord.Message) else None
+
+    async def _reply_chain(self, message: discord.Message) -> list[discord.Message]:
+        """返信を、新しい方から順にさかのぼる。2つ目より前は、手元に無ければ Discord から読む。"""
+        chain: list[discord.Message] = []
+        seen: set[int] = set()
+        while len(chain) < MAX_REPLY_DEPTH and (ref := message.reference) is not None:
+            found = self._replied(message)
+            # ほかのチャンネルの発言（転送など）は読まない
+            if found is None and getattr(ref, "channel_id", None) == message.channel.id:
+                found = ref.cached_message
+                if found is None and ref.message_id:
+                    try:
+                        found = await message.channel.fetch_message(ref.message_id)
+                    except discord.HTTPException as e:  # 消された、または履歴を読む権限が無い
+                        log.info("返信先の発言を読めなかった（%s）", type(e).__name__)
+            if found is None or found.id in seen:
+                break
+            seen.add(found.id)
+            chain.append(found)
+            message = found
+        return chain
+
+    def _quote_block(self, chain: list[discord.Message]) -> str:
+        """返信先の発言を、古い順に見出しの行にする。"""
+        rows = []
+        for i, m in enumerate(chain):
+            text = message_text(m)
+            # さかのぼった先にある、許可していない人の発言は送らない
+            if not text or (i > 0 and not self._may_send(m.author)):
+                continue
+            label = "返信先の発言" if i == 0 else "返信先より前の発言"
+            limit = MAX_QUOTE_CHARS if i == 0 else MAX_OLDER_QUOTE_CHARS
+            rows.append(f"[{label}（{self._name_of(m.author)}）: {one_line(text, limit)}]")
+        return "\n".join(reversed(rows))
+
+    def _may_send(self, author: discord.abc.User) -> bool:
+        return author.bot or self._is_allowed(author)
+
+    def _name_of(self, author: discord.abc.User) -> str:
+        if self.user is not None and author.id == self.user.id:
+            return "エリ"
+        return f"{author.display_name}（bot）" if author.bot else author.display_name
 
     def _room(self, message: discord.Message) -> Room:
         return self.rooms.setdefault(message.channel.id, Room())
@@ -271,18 +352,28 @@ class ElfBot(discord.Client):
             return None
         author = message.author
         is_me = author.id == self.user.id
-        if not (is_me or author.bot or self._is_allowed(author)):
-            return None
         room = self._room(message)
+        if not (is_me or self._may_send(author)):
+            room.interrupted()
+            return None
         if not author.bot and not is_me:
             room.bot_turns = 0
-        # clean_content は、メンションを ID ではなく名前で表した本文
-        words = [getattr(message, "clean_content", None) or message.content]
-        words += [f"[添付: {a.filename}]" for a in message.attachments]
-        text = " ".join(w for w in words if w)
+        text = message_text(message)
         if not text:
             return None
-        return room.hear(author.display_name, text, is_bot=author.bot, is_me=is_me)
+        replied = self._replied(message)
+        quote = ""
+        if replied is not None and self._may_send(replied.author):
+            quote = f"{self._name_of(replied.author)}: {message_text(replied)}"
+        return room.hear(
+            author.display_name,
+            text,
+            is_bot=author.bot,
+            is_me=is_me,
+            author_id=author.id,
+            reply_to=quote,
+            message=message,
+        )
 
     async def _decide_to_join(self, message: discord.Message, line: Line | None) -> bool:
         """会話の流れをモデルに見せて、参加するかを決める。決められなければ黙っている。"""
@@ -375,10 +466,11 @@ class ElfBot(discord.Client):
         else:
             self.settings.mute_file.unlink(missing_ok=True)
 
-    async def _reply(self, message: discord.Message, text: str) -> None:
+    async def _say(self, message: discord.Message, text: str) -> None:
+        """返信の形にせず、同じ場所にふつうの発言として送る。"""
         # 返事を作っている間に /elf mute されたら、できあがった返事も送らない
         if not self.muted:
-            await message.reply(text, mention_author=False)
+            await message.channel.send(text)
 
     # ------------------------------------------------------------------ 受信
     async def on_message(self, message: discord.Message) -> None:
@@ -392,29 +484,56 @@ class ElfBot(discord.Client):
             return
         if route == "judge" and not await self._decide_to_join(message, line):
             return
-        if self.muted:  # 判定している間に /elf mute された
+        # 判定している間に /elf mute されたか、続けて届いたメンションが、この発言に返事をすると決めた
+        if self.muted or (line is not None and line.taken):
             return
         assert self.user is not None
-        text = strip_bot_mention(message.content, self.user.id, self._self_role_id(message))
-        content, notes = await self._collect_attachments(message)
-        if not text and not content:
-            if notes:
-                await self._reply(message, "、".join(notes) + "みたい。")
+        text = self._own_text(message)
+        # メンションだけが届いたら、同じ人が直前に書いた、まだ返事をしていない発言に答える
+        asked, target = message, None
+        bare = not text and not message.attachments
+        if bare and not self._mentions_me(message):  # スタンプだけの発言など
+            return
+        if bare and line is not None:
+            line.only_call = True
+        if bare and line is not None and message.reference is None:
+            target = self._room(message).unanswered(line)
+            if target is not None:
+                asked, text, bare = target.message, self._own_text(target.message), False
+        if line is not None:
+            line.taken = True
+            if target is not None:
+                target.taken = True
+            if not message.author.bot:
+                self._room(message).talk_to(message.author.id)
+
+        chain = await self._reply_chain(asked)
+        quoted = self._quote_block(chain)
+        sources = [asked]
+        # 返信先の画像なども読む。ただし添付があるとネット検索を使えないので、URL があるときは読まない
+        if chain and "://" not in text + quoted:
+            sources.append(chain[0])
+        content, notes = await self._collect_attachments(sources)
+        if not text and not content and notes:
+            await self._say(message, "、".join(notes) + "みたい。")
             return
 
-        is_voice = message.flags.voice
+        is_voice = asked.flags.voice
         name = message.author.display_name
         address = name if message.author.bot else self.persona.address_for(message.author.id)
         header = build_header(name, address, is_voice, notes)
         if message.author.bot:
             self._room(message).bot_turns += 1
             header += "\n" + BOT_NOTE
-        heard = [x for x in self._room(message).before(line) if not x.told] if line else []
+        heard = self._room(message).before(line) if line else []
+        heard = [x for x in heard if not x.told and x is not target]
         if heard:
             header += "\n" + heard_block(heard)
-        quoted = self._quoted_text(message)
-        body = header + (f"\n[返信先の発言: {quoted}]" if quoted else "") + "\n" + (text or "")
-        parts: list[Any] = [body.strip(), *content]
+        if quoted:
+            header += "\n" + quoted
+        if bare:
+            header += "\n" + CALLED_NOTE
+        parts: list[Any] = [f"{header}\n{text}".strip(), *content]
 
         key = conversation_key(message)
         try:
@@ -423,11 +542,13 @@ class ElfBot(discord.Client):
                 user_id = None if message.author.bot else message.author.id
                 reply = await self.engine.reply(key, parts, user_id=user_id, said=text)
         except BudgetExceeded as e:
+            self._give_back(line, target)
             text = MONTHLY_BUDGET_MESSAGE if e.period == "month" else BUDGET_MESSAGE
-            await self._reply(message, text)
+            await self._say(message, text)
             return
         except Exception as e:
             log.exception("応答の生成に失敗した (key=%s)", key)
+            self._give_back(line, target)
             if is_payment_required(e):
                 text = MONTHLY_BUDGET_MESSAGE
             elif is_rate_limited(e):
@@ -436,18 +557,16 @@ class ElfBot(discord.Client):
                 text = BUSY_MESSAGE
             else:
                 text = ERROR_MESSAGE
-            await self._reply(message, text)
+            await self._say(message, text)
             return
 
-        for x in [*heard, line] if line else []:
-            x.told = True
+        for x in (*heard, target, line):
+            if x is not None:
+                x.told = True
         if not reply.text:
             reply.text = "……ふふっ、なんて言おうか迷っちゃった。もう一度聞かせて？"
-        for i, chunk in enumerate(split_message(reply.text)):
-            if i == 0:
-                await self._reply(message, chunk)
-            elif not self.muted:
-                await message.channel.send(chunk)
+        for chunk in split_message(reply.text):
+            await self._say(message, chunk)
         log.info(
             "応答した key=%s 入力=%d(キャッシュ%d) 出力=%d 検索=%d 推定$%.4f",
             key,
@@ -464,23 +583,31 @@ class ElfBot(discord.Client):
             if gv and gv.auto_speak:
                 asyncio.create_task(self._speak(message.guild.id, reply.text))
 
-    def _quoted_text(self, message: discord.Message) -> str | None:
-        ref = message.reference
-        if ref and isinstance(ref.resolved, discord.Message) and ref.resolved.content:
-            # 改行を詰めて1行にする（見出しの行として扱い、思考の量の判定に数えないため）
-            return " ".join(ref.resolved.content.split())[:300]
-        return None
+    def _own_text(self, message: discord.Message) -> str:
+        """bot へのメンションを除いた本文。"""
+        assert self.user is not None
+        return strip_bot_mention(message.content, self.user.id, self._self_role_id(message))
 
-    async def _collect_attachments(self, message: discord.Message) -> tuple[list[Any], list[str]]:
+    @staticmethod
+    def _give_back(*lines: Line | None) -> None:
+        """返事に失敗した発言を「まだ返事をしていない」に戻す。メンションし直せば、もう一度答える。"""
+        for line in lines:
+            if line is not None:
+                line.taken = False
+
+    async def _collect_attachments(
+        self, messages: list[discord.Message]
+    ) -> tuple[list[Any], list[str]]:
         content: list[Any] = []
         notes: list[str] = []
         max_bytes = int(self.settings.max_attachment_mb * 1024 * 1024)
-        for att in message.attachments[: self.settings.max_attachments]:
+        attachments = [(att, m.flags.voice) for m in messages for att in m.attachments]
+        for att, is_voice in attachments[: self.settings.max_attachments]:
             info = AttachmentInfo(
                 filename=att.filename,
                 content_type=att.content_type,
                 size=att.size,
-                is_voice_message=message.flags.voice,
+                is_voice_message=is_voice,
             )
             decision = decide_attachment(info, max_bytes, self.settings.backend)
             if not decision.accepted:
@@ -493,7 +620,7 @@ class ElfBot(discord.Client):
                 continue
             assert decision.mime_type is not None
             content.append(to_media_part(data, decision.mime_type, att.filename))
-        if len(message.attachments) > self.settings.max_attachments:
+        if len(attachments) > self.settings.max_attachments:
             notes.append(f"添付は先頭の{self.settings.max_attachments}件だけ読んだ")
         return content, notes
 

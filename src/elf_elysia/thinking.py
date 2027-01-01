@@ -107,6 +107,9 @@ def choose(text: str, has_media: bool) -> Decision:
     if any(w in body for w in _SEARCH_WORDS):
         return Decision("low", "調べ物")
     if n <= 15 and not is_question:
+        # 「これに答えて」のような短い返信では、返信先の内容に答えるので minimal にしない
+        if "[返信先の発言" in text:
+            return Decision("low", "返信先あり")
         return Decision("minimal", "短い発言")
     return Decision("low", "雑談")
 
