@@ -54,7 +54,7 @@
 | `src/elf_elysia/usage.py` | トークン使用量の記録、1日・1か月の推定費用の上限 |
 | `src/elf_elysia/corpus/` | 話し言葉の取得・文字起こし・話者判定・頻度解析・例文選定・学習データ書き出し |
 | `src/elf_elysia/tts/` | 音声合成の中継サーバーと、そのクライアント |
-| `config/persona.yaml` | 人物像・口調の規則・仮の例文（手書き） |
+| `config/persona.yaml` | 人物像・口調の規則（手書き） |
 | `config/sources.yaml` | 話し言葉の取得元 |
 | `deploy/systemd/pi/`, `deploy/systemd/gpu/` | systemd のユニット |
 | `deploy/scripts/` | ラズパイへの配置、導入、解析結果の送信、失敗通知 |
@@ -154,7 +154,7 @@ uv run elf-corpus analyze
 uv run elf-corpus fewshot -n 40
 ```
 
-`data/style/style_stats.json`（語尾・一人称・記号などの頻度）と `data/style/fewshot.jsonl`（例文）ができ、bot は次の発言からこれを使う。プロンプトには、この例文と `config/persona.yaml` の手書きの例文を交互に並べて入れる。台詞が数十件たまるまでは、頻度が偏るので `analyze` を省く。
+`data/style/style_stats.json`（語尾・一人称・記号などの頻度）と `data/style/fewshot.jsonl`（例文）ができ、bot は次の発言からこれを使う。プロンプトに入れる話し方の例は、`fewshot.jsonl` の台詞だけである。台詞が数十件たまるまでは、頻度が偏るので `analyze` を省く。
 
 録画から集める手順（Mac で行う。`uv sync --extra collect --extra nlp --extra asr --extra speaker` が必要）:
 

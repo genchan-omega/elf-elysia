@@ -5,7 +5,7 @@
 - <style_dir>/style_stats.json（elf-corpus analyze の出力。任意）
 - <style_dir>/fewshot.jsonl（elf-corpus fewshot の出力。ゲームの台詞。任意）
 
-話し方の例には、ゲームの台詞（fewshot.jsonl）と手書きの例文（persona.yaml）を交互に並べて使う。
+話し方の例には、ゲームの台詞（fewshot.jsonl）だけを使う。
 
 ファイルの更新時刻を見て、変わっていれば読み直す（bot の再起動は不要）。
 """
@@ -15,8 +15,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
-from dataclasses import dataclass, field
-from itertools import zip_longest
+from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
@@ -43,15 +42,10 @@ class Persona:
     speech_rules: list[str]
     format_rules: list[str]
     forbidden: list[str]
-    fewshot_seed: list[FewShot] = field(default_factory=list)
 
     @classmethod
     def from_yaml(cls, path: Path) -> Persona:
         data = yaml.safe_load(path.read_text(encoding="utf-8")) or {}
-        seed = [
-            FewShot(reply=str(item["reply"]), user=item.get("user"), source="seed")
-            for item in data.get("fewshot_seed") or []
-        ]
         return cls(
             name=str(data.get("name", "妖精エリ")),
             nickname=str(data.get("nickname", data.get("name", "妖精エリ"))),
@@ -62,7 +56,6 @@ class Persona:
             speech_rules=[str(x) for x in data.get("speech_rules") or []],
             format_rules=[str(x) for x in data.get("format_rules") or []],
             forbidden=[str(x) for x in data.get("forbidden") or []],
-            fewshot_seed=seed,
         )
 
 
@@ -86,19 +79,6 @@ def load_fewshots(path: Path, limit: int) -> list[FewShot]:
         if len(shots) >= limit:
             break
     return shots
-
-
-def mix_fewshots(lines: list[FewShot], seed: list[FewShot]) -> list[FewShot]:
-    """集めた台詞と persona.yaml の例文を交互に並べる。片方が余ったら、残りを後ろに続ける。
-
-    同じ台詞が両方にあるときは、persona.yaml のほうだけを使う。
-    """
-    written = {shot.reply for shot in seed}
-    lines = [shot for shot in lines if shot.reply not in written]
-    mixed: list[FewShot] = []
-    for line, own in zip_longest(lines, seed):
-        mixed.extend(shot for shot in (line, own) if shot is not None)
-    return mixed
 
 
 def load_style_stats(path: Path) -> dict[str, Any] | None:
@@ -167,10 +147,9 @@ def build_system_prompt(
         rendered = render_style_section(stats)
         if rendered:
             sections.append("## 実際の発話の統計\n" + rendered)
-    shots = mix_fewshots(fewshots, persona.fewshot_seed)
-    if shots:
+    if fewshots:
         body = []
-        for shot in shots:
+        for shot in fewshots:
             if shot.user:
                 body.append(f"相手: {shot.user}\n{persona.nickname}: {shot.reply}")
             else:
@@ -229,10 +208,9 @@ class PersonaStore:
         self._prompt = build_system_prompt(persona, stats, shots)
         self._signature = sig
         log.info(
-            "キャラクター設定を読み込んだ（統計: %s、例文: 集めた台詞%d件と人格ファイル%d件）",
+            "キャラクター設定を読み込んだ（統計: %s、例文: %d件）",
             "あり" if stats else "なし",
             len(shots),
-            len(persona.fewshot_seed),
         )
 
     @property

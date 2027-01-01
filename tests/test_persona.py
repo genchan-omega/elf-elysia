@@ -1,16 +1,16 @@
 import json
 
 from elf_elysia.config import PROJECT_ROOT
-from elf_elysia.persona import FewShot, Persona, PersonaStore, build_system_prompt, mix_fewshots
+from elf_elysia.persona import FewShot, Persona, PersonaStore, build_system_prompt
 
 
-def test_seed_prompt_contains_rules_and_seed():
+def test_prompt_contains_rules_and_only_given_examples():
     persona = Persona.from_yaml(PROJECT_ROOT / "config" / "persona.yaml")
-    prompt = build_system_prompt(persona, None, [])
+    prompt = build_system_prompt(persona, None, [FewShot(reply="渡した例文よ", user="ねえ")])
     assert "妖精エリ" in prompt
     assert "## 口調の規則" in prompt
-    assert "## 話し方の例" in prompt
-    assert persona.fewshot_seed[0].reply in prompt
+    assert prompt.count("\nエリ: ") == 1 and "相手: ねえ\nエリ: 渡した例文よ" in prompt
+    assert "## 話し方の例" not in build_system_prompt(persona, None, [])
     assert "## 実際の発話の統計" not in prompt
 
 
@@ -33,8 +33,6 @@ def test_store_uses_stats_and_fewshots(tmp_path):
     prompt = store.system_prompt
     assert "「よ」25%" in prompt and "「かしら」" in prompt and "120 文" in prompt
     assert "例文その一よ" in prompt and "例文その二かしら" not in prompt
-    # ゲームの台詞があっても、手書きの例文は残す
-    assert all(shot.reply in prompt for shot in store.persona.fewshot_seed)
     h1 = store.prompt_hash
     (style / "fewshot.jsonl").write_text('{"text": "差し替えた例文"}\n', "utf-8")
     import os
@@ -42,14 +40,6 @@ def test_store_uses_stats_and_fewshots(tmp_path):
     st = (style / "fewshot.jsonl").stat()
     os.utime(style / "fewshot.jsonl", (st.st_atime, st.st_mtime + 5))
     assert store.prompt_hash != h1
-
-
-def test_mix_fewshots_alternates():
-    lines = [FewShot(reply=x) for x in "AB"]
-    seed = [FewShot(reply=x) for x in "abcd"]
-    assert "".join(s.reply for s in mix_fewshots(lines, seed)) == "AaBbcd"
-    assert mix_fewshots([], seed) == seed
-    assert mix_fewshots([FewShot(reply="b")], seed) == seed  # 同じ文は二重に入れない
 
 
 def test_address_for_default():
