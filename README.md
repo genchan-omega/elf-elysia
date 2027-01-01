@@ -88,7 +88,7 @@
 
 1. [Discord Developer Portal](https://discord.com/developers/applications) でアプリケーションを作り、Bot のトークンを発行する。
 2. Bot の設定で **Message Content Intent** を有効にする。
-3. OAuth2 の URL Generator で `bot` と `applications.commands` を選び、権限は「メッセージを送信」「メッセージ履歴を読む」「添付ファイル」「接続」「発言」を付けて、自分だけのサーバーに招待する。
+3. OAuth2 の URL Generator で `bot` と `applications.commands` を選び、権限は「チャンネルを見る」「メッセージを送信」「スレッドでメッセージを送信」「メッセージ履歴を読む」を付けて、自分だけのサーバーに招待する。
 4. [Google AI Studio](https://aistudio.google.com/) で Gemini API キーを作る。無料枠の利用規約ではデータの扱いが有料枠と異なるため、規約を確認したうえで有料枠を推奨する。
 5. 有料枠は前払い（Prepay）にし、毎月決まった額（例: $10）だけ入金する。残高が0になると API が止まる（HTTP 402）ため、それ以上は請求されない。AI Studio の Spend ページでプロジェクトの月の上限も設定する。bot 側でも `ELF_MONTHLY_BUDGET_USD` で同じ額を上限にする。
 
@@ -144,7 +144,7 @@ Discord bot として起動する。bot にメンションするか、DM を送�
 
 | コマンド | 内容 |
 | --- | --- |
-| `/elf reset` | このチャンネルの会話履歴を消す |
+| `/elf reset` | 使ったチャンネル（スレッド・DM）の会話を忘れて、新しく始める。「はい」を押すまで何もしない。ほかのチャンネルの会話と人格は変わらない |
 | `/elf mute` / `/elf unmute` | 黙らせる / また話してもらう。すべてのチャンネルと DM に効き、再起動や `/update` のあとも `/elf unmute` まで続く。黙っている間の発言は API に送らず、会話履歴にも残らない |
 | `/update` | GitHub から更新して再起動する（管理者のみ） |
 

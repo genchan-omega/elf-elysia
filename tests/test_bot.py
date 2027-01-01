@@ -11,6 +11,11 @@ from elf_elysia.bot.client import (
     MONTHLY_BUDGET_MESSAGE,
     MUTE_MESSAGE,
     RATE_LIMIT_MESSAGE,
+    RESET_CANCELLED,
+    RESET_DONE,
+    RESET_EXPIRED,
+    RESET_QUESTION,
+    RESET_WORKING,
     UNMUTE_MESSAGE,
     ElfBot,
 )
@@ -241,11 +246,23 @@ class FakeInteraction:
         self.application_id = 999
         self.token = "interaction-token"
         self.sent = []
-        self.response = SimpleNamespace(send_message=self._send)
+        self.guild = None
+        self.channel_id = 555
+        self.ephemeral = None
+        self.view = None
+        self.response = SimpleNamespace(send_message=self._send, edit_message=self._edit)
+        self.edit_original_response = self._edit
         self.followup = SimpleNamespace(send=self._send)
 
-    async def _send(self, text, ephemeral=False):
+    async def _send(self, text, ephemeral=False, view=None):
         self.sent.append(text)
+        self.ephemeral = ephemeral
+        self.view = view
+
+    async def _edit(self, content, view="unchanged"):
+        self.sent.append(content)
+        if view != "unchanged":
+            self.view = view
 
 
 def test_update_command_admin_only(settings, monkeypatch):
@@ -518,5 +535,53 @@ def test_mute_stops_voice(settings):
         bot.voice._guilds[9] = gv
         bot.set_muted(True)
         assert stopped == [1] and gv.queue.empty()
+
+    asyncio.run(run())
+
+
+def test_reset_asks_before_forgetting(settings):
+    """/elf reset は「はい」を押すまで何も消さない。「いいえ」と時間切れでは消さない。"""
+
+    async def run():
+        engine = FakeEngine()
+        forgotten = []
+
+        async def reset(key):
+            forgotten.append(key)
+
+        engine.reset = reset
+        bot, _ = make_bot(settings, engine)
+        cmd = bot.tree.get_command(names.ELF["name"]).get_command(names.RESET["name"])
+
+        async def ask(guild=None):
+            bot.rooms[555] = "覚えている発言"
+            i = FakeInteraction(1)
+            i.guild = guild
+            await cmd.callback(i)
+            assert i.sent == [RESET_QUESTION] and i.ephemeral and forgotten == []
+            assert [b.label for b in i.view.children] == ["はい", "いいえ"]
+            return i, i.view
+
+        i, view = await ask()
+        press = FakeInteraction(1)
+        await view.no.callback(press)
+        assert press.sent == [RESET_CANCELLED] and press.view is None and view.is_finished()
+        assert forgotten == [] and 555 in bot.rooms
+
+        i, view = await ask()
+        await view.on_timeout()
+        assert i.sent[-1] == RESET_EXPIRED and i.view is None
+        assert forgotten == [] and 555 in bot.rooms
+
+        i, view = await ask(guild=SimpleNamespace(id=9))
+        press = FakeInteraction(1)
+        await view.yes.callback(press)
+        assert press.sent == [RESET_WORKING, RESET_DONE] and press.view is None
+        assert view.is_finished() and forgotten == ["ch-555"] and 555 not in bot.rooms
+
+        forgotten.clear()
+        i, view = await ask()  # DM では、その人との会話だけ
+        await view.yes.callback(FakeInteraction(1))
+        assert forgotten == ["dm-1"]
 
     asyncio.run(run())

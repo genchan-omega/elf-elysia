@@ -62,7 +62,7 @@ Gemini API の無料枠で、このbotを Mac 上で動かすまでの手順。2
    2. **Message Content Intent** をオンにして保存する。オフのままだと、bot がメッセージの本文を読めない。
 3. 左の **OAuth2** → **URL Generator** を開く。
    1. SCOPES: `bot` と `applications.commands` にチェックする。
-   2. BOT PERMISSIONS: `Send Messages`、`Read Message History`、`Attach Files`、`Connect`、`Speak` にチェックする。
+   2. BOT PERMISSIONS: `View Channels`、`Send Messages`、`Send Messages in Threads`、`Read Message History` にチェックする（読み上げを使うときは `Connect` と `Speak` も）。
    3. 一番下に出たURLをブラウザで開き、自分だけが入っている Discord サーバーを選んで招待する。
 
 ## 4. ユーザーIDとサーバーIDを控える

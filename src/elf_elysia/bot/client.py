@@ -23,6 +23,7 @@ from elf_elysia.bot.attention import (
     heard_block,
     wants_to_join,
 )
+from elf_elysia.bot.confirm import ConfirmView
 from elf_elysia.bot.content import (
     AttachmentInfo,
     build_header,
@@ -55,6 +56,13 @@ BUSY_MESSAGE = "いま向こう側がとっても混んでるみたい。少し�
 RATE_LIMIT_MESSAGE = (
     "ちょっとおしゃべりしすぎちゃったみたい。1分くらい休んでから、また話しかけてね♪"
 )
+RESET_QUESTION = (
+    "ここでのお話を全部忘れて、最初からやり直すの？ 一度忘れたら、もう思い出せないわよ。"
+)
+RESET_WORKING = "わかったわ。いま忘れているところよ……"
+RESET_DONE = "新しくお話ししましょ♪"
+RESET_CANCELLED = "よかった。ここでのお話は、ちゃんと覚えているわ。"
+RESET_EXPIRED = "返事がなかったから、何も忘れていないわ。"
 MUTE_MESSAGE = (
     "わかったわ。静かにしてるわね。また話したくなったら、`/elf unmute` で呼んでちょうだい。"
 )
@@ -501,9 +509,21 @@ class ElfBot(discord.Client):
                 if interaction.guild is None
                 else f"ch-{interaction.channel_id}"
             )
-            await self.engine.reset(key)
-            self.rooms.pop(interaction.channel_id or 0, None)
-            await interaction.response.send_message("新しくお話ししましょ♪", ephemeral=True)
+
+            async def forget() -> None:
+                await self.engine.reset(key)
+                self.rooms.pop(interaction.channel_id or 0, None)
+                log.info("/elf reset by %s (key=%s)", interaction.user, key)
+
+            view = ConfirmView(
+                interaction,
+                forget,
+                working=RESET_WORKING,
+                done=RESET_DONE,
+                cancelled=RESET_CANCELLED,
+                expired=RESET_EXPIRED,
+            )
+            await interaction.response.send_message(RESET_QUESTION, view=view, ephemeral=True)
 
         @group.command(**names.MUTE)
         async def mute(interaction: discord.Interaction) -> None:
