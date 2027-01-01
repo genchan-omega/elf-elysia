@@ -55,7 +55,10 @@ class Settings(BaseSettings):
     admin_user_ids: str = ""
     # メンションなしでも応答するチャンネル
     channel_ids: str = ""
-    # 上のチャンネルで、会話の流れを見て参加するかを決める。False なら、自分宛ての可能性がある発言全てに返事をする
+    # 会話できる場所を、この ID のチャンネルかスレッドだけにする（カンマ区切り）。空なら限定しない。
+    # 設定すると、ほかの場所（DM を含む）ではメンションされても返事をせず、この場所を会話用のチャンネルとして扱う
+    only_channel_ids: str = ""
+    # 会話用のチャンネルで、会話の流れを見て参加するかを決める。False なら、自分宛ての可能性がある発言全てに返事をする
     join_by_context: bool = True
     # スラッシュコマンドを即時登録するサーバー。空ならグローバル登録
     guild_ids: str = ""
@@ -108,6 +111,11 @@ class Settings(BaseSettings):
     # 検索1,000回あたりの料金（USD）。トークン代とは別にかかる
     price_search_per_1k: float = 2.5
 
+    # --- 長期記憶（backend=meta・genai） ---
+    long_term_memory: bool = True
+    # 相手1人あたりの件数の上限。全部を返事のたびに渡す
+    memory_max_items: int = Field(default=50, ge=1)
+
     # --- 添付ファイル ---
     max_attachment_mb: float = 15.0
     max_attachments: int = 4
@@ -149,6 +157,10 @@ class Settings(BaseSettings):
     @cached_property
     def talk_channels(self) -> frozenset[int]:
         return _parse_id_list(self.channel_ids, "ELF_CHANNEL_IDS")
+
+    @cached_property
+    def only_channels(self) -> frozenset[int]:
+        return _parse_id_list(self.only_channel_ids, "ELF_ONLY_CHANNEL_IDS")
 
     @cached_property
     def guilds(self) -> frozenset[int]:
@@ -194,6 +206,10 @@ class Settings(BaseSettings):
     @property
     def log_db(self) -> Path:
         return self.data_dir / "state" / "logs.sqlite3"
+
+    @property
+    def memory_db(self) -> Path:
+        return self.data_dir / "state" / "memory.sqlite3"
 
     @property
     def restart_note(self) -> Path:

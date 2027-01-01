@@ -50,6 +50,7 @@
 | `src/elf_elysia/genai_backend.py` | Gemini API を直接呼ぶ版と、meta 版と共通の処理（履歴の保存、要約、再試行、予備のモデル） |
 | `src/elf_elysia/meta_backend.py` | Meta Model API（Muse Ember）を呼ぶ版 |
 | `src/elf_elysia/bot/attention.py` | 会話の流れを見て参加するかを決めるための記録と質問 |
+| `src/elf_elysia/memory.py` | 長期記憶の保存と、覚えることを選ぶ指示 |
 | `src/elf_elysia/updater.py` | `/update` の中身（GitHub から更新、失敗したら元に戻す） |
 | `src/elf_elysia/persona.py` | `config/persona.yaml` と解析結果から system instructions を組み立てる |
 | `src/elf_elysia/usage.py` | トークン使用量の記録、1日・1か月の推定費用の上限 |
@@ -138,13 +139,32 @@ Discord bot として起動する。bot にメンションするか、DM を送�
 返事をしなかった発言も、チャンネルごとに直近の12件まで覚えておき、次に返事をするときに一緒に渡す。判定と返事のために、許可したユーザーとほかの bot の発言が API に送られる。許可していない人の発言は送らない。
 判定の基準は `src/elf_elysia/bot/attention.py` の `JUDGE_INSTRUCTION` にある。判定をやめるときは、`config/bot.env` の `ELF_JOIN_BY_CONTEXT` を false にする。
 
+会話できる場所を限定するときは、`.env` の `ELF_ONLY_CHANNEL_IDS` にチャンネルかスレッドの ID を書く。ほかの場所（DM、親のチャンネル、隣のスレッドを含む）では、メンションされても返事をしない。書いた場所は、会話用のチャンネルとして扱う。スラッシュコマンドは、どの場所でも使える。
+
+### 長期記憶
+
+チャンネルの会話（短期）とは別に、相手について長く役立つことを覚え、どのチャンネルでも使う（`src/elf_elysia/memory.py`）。
+
+| | 短期（会話の履歴） | 長期 |
+| --- | --- | --- |
+| 中身 | その場のやり取り | 呼び方、好み、研究の内容、日付の決まった予定、約束 |
+| 範囲 | チャンネルごと | 相手ごと。すべてのチャンネル |
+| `/elf reset` | 忘れる | 残る |
+| 保存場所 | `data/state/history.sqlite3` | `data/state/memory.sqlite3` |
+
+- 覚えるとき: 「覚えておいて」「忘れて」と頼まれたとき、最後の返事から10分たったとき、調べていない発言が20件たまったとき。モデルを1回呼ぶ。エリが返事をした、文字の発言だけを調べる（声と画像の中身は調べない）。
+- 予定は、日付を過ぎると消える。件数の上限は `ELF_MEMORY_MAX_ITEMS`。
+- 鍵・長い数字・メールアドレスなどに見えるものは、プログラムが書き込みを断る。住所などの文章は、モデルへの指示で避けているだけで、必ず防げるわけではない。
+- 覚えた内容は、その人に返事をするたびに API に送られる。やめるときは、`config/bot.env` の `ELF_LONG_TERM_MEMORY` を false にする。
+
 ### スラッシュコマンド
 
 名前と説明は `src/elf_elysia/bot/command_names.py` で変えられる。処理は `src/elf_elysia/bot/client.py` にある。
 
 | コマンド | 内容 |
 | --- | --- |
-| `/elf reset` | 使ったチャンネル（スレッド・DM）の会話を忘れて、新しく始める。「はい」を押すまで何もしない。ほかのチャンネルの会話と人格は変わらない |
+| `/elf reset` | 使ったチャンネル（スレッド・DM）の会話を忘れて、新しく始める。「はい」を押すまで何もしない。ほかのチャンネルの会話・長期記憶・人格は変わらない |
+| `/elf memory` | 自分について覚えていること（長期記憶）を見る。メニューで1つ選び、「はい」を押すと忘れる |
 | `/elf mute` / `/elf unmute` | 黙らせる / また話してもらう。すべてのチャンネルと DM に効き、再起動や `/update` のあとも `/elf unmute` まで続く。黙っている間の発言は API に送らず、会話履歴にも残らない |
 | `/update` | GitHub から更新して再起動する（管理者のみ） |
 

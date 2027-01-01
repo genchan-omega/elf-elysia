@@ -16,6 +16,11 @@ RESET = {
     "description": "エリと新しく話し始める",
 }
 
+MEMORY = {
+    "name": "memory",
+    "description": "エリが覚えていることを見る・忘れてもらう",
+}
+
 MUTE = {
     "name": "mute",
     "description": "エリに静かにしてもらう",

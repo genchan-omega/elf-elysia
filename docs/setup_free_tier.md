@@ -91,6 +91,7 @@ cp .env.example .env
 | `ELF_ALLOWED_USER_IDS` | 手順4の自分のユーザーID（他の人には返事をしない） |
 | `ELF_GUILD_IDS` | 手順4のサーバーID（スラッシュコマンドがすぐに出る） |
 | `ELF_CHANNEL_IDS` | 任意。手順4のチャンネルID |
+| `ELF_ONLY_CHANNEL_IDS` | 任意。会話できる場所を限定するときの、チャンネルかスレッドの ID |
 | `ELF_DAILY_BUDGET_USD` | `0`（無料枠なので上限は使わない） |
 | `ELF_MONTHLY_BUDGET_USD` | `0`（同上） |
 

@@ -30,6 +30,7 @@ from elf_elysia.bot.content import (
     decide_attachment,
     to_media_part,
 )
+from elf_elysia.bot.memory_view import MemoryView, list_text
 from elf_elysia.bot.voice import VoiceManager
 from elf_elysia.config import Settings
 from elf_elysia.engine import (
@@ -63,6 +64,11 @@ RESET_WORKING = "わかったわ。いま忘れているところよ……"
 RESET_DONE = "新しくお話ししましょ♪"
 RESET_CANCELLED = "よかった。ここでのお話は、ちゃんと覚えているわ。"
 RESET_EXPIRED = "返事がなかったから、何も忘れていないわ。"
+NO_MEMORY_MESSAGE = (
+    "まだ何も覚えていないわ。「覚えておいて」と言ってくれたことと、お話の中で長く役立ちそうなことを、"
+    "お話が終わって10分くらいしたら覚えておくわね。"
+)
+MEMORY_OFF_MESSAGE = "いまは、長く覚えておく機能を使っていないの。"
 MUTE_MESSAGE = (
     "わかったわ。静かにしてるわね。また話したくなったら、`/elf unmute` で呼んでちょうだい。"
 )
@@ -223,6 +229,9 @@ class ElfBot(discord.Client):
         """reply: 必ず返事をする / judge: 会話の流れを見て決める / ignore: 返事をしない。"""
         if self.user is None or message.author.id == self.user.id:
             return "ignore"
+        if not self._in_allowed_place(message):
+            log.debug("会話できる場所ではないため無視した (channel=%s)", message.channel.id)
+            return "ignore"
         if message.author.bot:
             # ほかの bot には、会話用のチャンネルでメンションされたときだけ返事をする
             if self._in_talk_channel(message) and self._mentions_me(message):
@@ -294,8 +303,15 @@ class ElfBot(discord.Client):
         )
         return join
 
+    def _in_allowed_place(self, message: discord.Message) -> bool:
+        """ELF_ONLY_CHANNEL_IDS を設定していれば、その ID のチャンネルかスレッドだけで会話する。"""
+        only = self.settings.only_channels
+        return not only or message.channel.id in only
+
     def _in_talk_channel(self, message: discord.Message) -> bool:
-        """ELF_CHANNEL_IDS のチャンネルか、その中のスレッド。"""
+        """ELF_CHANNEL_IDS のチャンネルか、その中のスレッド。場所を限定しているときは、その場所。"""
+        if self.settings.only_channels:
+            return self._in_allowed_place(message)
         talk = self.settings.talk_channels
         if message.channel.id in talk:
             return True
@@ -403,7 +419,9 @@ class ElfBot(discord.Client):
         key = conversation_key(message)
         try:
             async with message.channel.typing():
-                reply = await self.engine.reply(key, parts)
+                # ほかの bot の発言は、長期記憶に使わない
+                user_id = None if message.author.bot else message.author.id
+                reply = await self.engine.reply(key, parts, user_id=user_id, said=text)
         except BudgetExceeded as e:
             text = MONTHLY_BUDGET_MESSAGE if e.period == "month" else BUDGET_MESSAGE
             await self._reply(message, text)
@@ -524,6 +542,25 @@ class ElfBot(discord.Client):
                 expired=RESET_EXPIRED,
             )
             await interaction.response.send_message(RESET_QUESTION, view=view, ephemeral=True)
+
+        @group.command(**names.MEMORY)
+        async def memory(interaction: discord.Interaction) -> None:
+            if not self._is_allowed(interaction.user):
+                await interaction.response.send_message("権限がない", ephemeral=True)
+                return
+            store = self.engine.memory
+            if store is None:
+                await interaction.response.send_message(MEMORY_OFF_MESSAGE, ephemeral=True)
+                return
+            items = store.items(interaction.user.id)
+            if not items:
+                await interaction.response.send_message(NO_MEMORY_MESSAGE, ephemeral=True)
+                return
+            first, *rest = split_message(list_text(items, store.max_items))
+            view = MemoryView(interaction, store, interaction.user.id, items)
+            await interaction.response.send_message(first, view=view, ephemeral=True)
+            for chunk in rest:
+                await interaction.followup.send(chunk, ephemeral=True)
 
         @group.command(**names.MUTE)
         async def mute(interaction: discord.Interaction) -> None:

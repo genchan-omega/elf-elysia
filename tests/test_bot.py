@@ -30,6 +30,7 @@ class FakeEngine:
         self.raise_budget = raise_budget
         self.error = error
         self.judged = []
+        self.memory = None
         self.answer = "はい"
 
     async def judge(self, instruction, body):
@@ -38,8 +39,9 @@ class FakeEngine:
             raise self.answer
         return self.answer
 
-    async def reply(self, key, parts):
+    async def reply(self, key, parts, *, user_id=None, said=""):
         self.calls.append((key, parts))
+        self.said = (user_id, said)
         if self.raise_budget:
             raise BudgetExceeded()
         if self.error:
@@ -481,7 +483,7 @@ def test_mute_stops_reply_in_progress(settings):
             bot, _ = make_bot(settings, FakeEngine(error=error))
             original = bot.engine.reply
 
-            async def reply(key, parts, bot=bot, original=original):
+            async def reply(key, parts, bot=bot, original=original, **kw):
                 bot.set_muted(True)
                 return await original(key, parts)
 

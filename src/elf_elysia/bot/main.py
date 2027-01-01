@@ -15,6 +15,7 @@ import sys
 
 from elf_elysia.config import InvalidIdError, Settings
 from elf_elysia.engine import BudgetExceeded, ChatEngine
+from elf_elysia.memory import MemoryStore
 from elf_elysia.persona import PersonaStore
 from elf_elysia.usage import Prices, UsageStore
 
@@ -33,7 +34,12 @@ def _build(settings: Settings) -> tuple[PersonaStore, UsageStore, ChatEngine]:
             settings.price_search_per_1k,
         ),
     )
-    engine = ChatEngine(settings, persona, usage)
+    memory = (
+        MemoryStore(settings.memory_db, settings.memory_max_items)
+        if settings.long_term_memory
+        else None
+    )
+    engine = ChatEngine(settings, persona, usage, memory=memory)
     return persona, usage, engine
 
 
@@ -51,6 +57,8 @@ def run_check(settings: Settings) -> int:
     print(f"gemini api key   : {'設定済み' if settings.gemini_api_key else '未設定'}")
     print(f"meta api key     : {'設定済み' if settings.meta_api_key else '未設定'}")
     print(f"allowed users    : {sorted(settings.allowed_users) or '(制限なし)'}")
+    print(f"会話できる場所   : {len(settings.only_channels) or '(限定しない)'}")
+    print(f"長期記憶         : {'使う' if settings.long_term_memory else '使わない'}")
     print(f"tts_url          : {settings.tts_url or '(未設定)'}")
     print(f"today usage      : {usage.get()}")
     left = usage.month_remaining(settings.monthly_budget_usd)

@@ -103,7 +103,7 @@ def test_search_request_reply_and_cost(settings, server):
         assert path == "/v1/responses"
         assert body["tools"] == [{"type": "web_search"}] and body["max_tool_calls"] == 3
         assert body["store"] is False and body["reasoning"] == {"effort": "low"}
-        assert "web_search でネット検索ができる" in body["instructions"]
+        assert "web_search でネット検索ができる" in body["input"][-1]["content"][0]["text"]
 
         # 入力600+400*0.5、出力300、検索2回
         assert r.searches == 2 and usage.get().searches == 2
@@ -136,7 +136,7 @@ def test_search_is_not_used_for_greetings_media_or_when_off(settings, server):
         assert [p for p, _ in server.calls] == ["/v1/chat/completions"] * 3
         for _, body in server.calls:
             assert "tools" not in body
-            assert "ネット検索を使えない" in body["messages"][0]["content"]
+            assert "ネット検索を使えない" in str(body["messages"][-1]["content"])
 
     asyncio.run(run())
 
@@ -152,8 +152,8 @@ def test_failed_search_falls_back_to_plain_reply(settings, server, monkeypatch, 
         r = await conv.chat("[発言者: 艦長]\n最新のニュースは？")
         assert await r.text() == "検索なしの返事よ。"
         assert [p for p, _ in server.calls] == ["/v1/responses", "/v1/chat/completions"]
-        system = server.calls[1][1]["messages"][0]["content"]
-        assert "ネット検索を使えない" in system and "web_search" not in system
+        last = str(server.calls[1][1]["messages"][-1]["content"])
+        assert "ネット検索を使えない" in last and "web_search" not in last
 
     asyncio.run(run())
 
@@ -168,7 +168,7 @@ def test_summary_never_searches(settings, server):
         factory.store.set_last_prompt_tokens("c", 100)
         await (await conv.chat("[発言者: 艦長]\n最新のニュースは？")).text()
         assert [p for p, _ in server.calls] == ["/v1/chat/completions", "/v1/responses"]
-        assert "検索" not in server.calls[0][1]["messages"][0]["content"]
+        assert "ネット検索" not in str(server.calls[0][1]["messages"])
 
     asyncio.run(run())
 

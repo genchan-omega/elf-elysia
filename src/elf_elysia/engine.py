@@ -30,6 +30,8 @@ from dataclasses import dataclass
 from typing import Any, Protocol
 
 from elf_elysia.config import Settings
+from elf_elysia.memory import INSTRUCTION as MEMORY_INSTRUCTION
+from elf_elysia.memory import MemoryStore, asks_to_remember, parse_changes
 from elf_elysia.persona import PersonaStore
 from elf_elysia.usage import UsageStore
 
@@ -37,6 +39,11 @@ log = logging.getLogger(__name__)
 
 # 会話に参加するかの判定を待つ秒数
 JUDGE_TIMEOUT = 20.0
+# 長期記憶: 調べる相手がいるかを見る間隔、モデルの答えを待つ時間、失敗したあとに休む時間（秒）
+MEMORY_INTERVAL = 60.0
+MEMORY_TIMEOUT = 60.0
+MEMORY_RETRY_AFTER = 1800.0
+MEMORY_MAX_FAILURES = 3
 
 _NAMESPACE = uuid.UUID("6f1f5c1e-2a8b-4c55-9d0e-0e1f2a3b4c5d")
 
@@ -117,6 +124,7 @@ class ChatEngine:
         persona: PersonaStore,
         usage: UsageStore,
         factory: AgentFactory | None = None,
+        memory: MemoryStore | None = None,
     ):
         self.settings = settings
         self.persona = persona
@@ -126,13 +134,23 @@ class ChatEngine:
         self._key_locks: dict[str, asyncio.Lock] = {}
         self._pool_lock = asyncio.Lock()
         self._reaper: asyncio.Task[None] | None = None
+        # 短い文を直接モデルに送れない会話エンジン（antigravity）では、長期記憶を使わない
+        self.memory = memory if hasattr(self._factory, "generate") else None
+        self._learner: asyncio.Task[None] | None = None
+        self._learning: dict[int, asyncio.Task[None]] = {}
+        self._memory_failures: dict[int, tuple[int, float]] = {}  # 相手 → (回数, 次に試す時刻)
 
     # ------------------------------------------------------------------ 公開API
     def start(self) -> None:
         if self._reaper is None:
             self._reaper = asyncio.create_task(self._reap_idle_loop())
+        if self._learner is None and self.memory is not None:
+            self._learner = asyncio.create_task(self._learn_loop())
 
-    async def reply(self, key: str, content: Sequence[Any]) -> Reply:
+    async def reply(
+        self, key: str, content: Sequence[Any], *, user_id: int | None = None, said: str = ""
+    ) -> Reply:
+        """user_id は長期記憶を使う相手、said は本人の発言だけの文（見出しや添付を除く）。"""
         if self.usage.over_monthly_budget(self.settings.monthly_budget_usd):
             raise BudgetExceeded("month")
         if self.usage.over_budget(self.settings.daily_budget_usd):
@@ -141,6 +159,8 @@ class ChatEngine:
         async with lock:
             entry = await self._get_or_open(key)
             entry.last_used = time.monotonic()
+            if self.memory is not None and hasattr(entry.agent, "memory_note"):
+                entry.agent.memory_note = self.memory.note(user_id) if user_id else ""
             prompt: Any = list(content) if len(content) != 1 else content[0]
             try:
                 response = await entry.agent.chat(prompt)
@@ -152,7 +172,62 @@ class ChatEngine:
                 await self._close_entry(key)
                 raise
             entry.last_used = time.monotonic()
-            return self._account(text, getattr(response, "usage_metadata", None))
+            reply = self._account(text, getattr(response, "usage_metadata", None))
+        if self.memory is not None and user_id and said:
+            self.memory.pend(user_id, said, reply.text)
+            if asks_to_remember(said):
+                self._learn_soon(user_id)
+        return reply
+
+    # ------------------------------------------------------------------ 長期記憶
+    def _learn_soon(self, user_id: int) -> None:
+        """返事を待たせないように、裏で覚える。同じ相手について同時に2つは動かさない。"""
+        if user_id in self._learning:
+            return
+        task = asyncio.create_task(self.learn(user_id))
+        self._learning[user_id] = task
+        task.add_done_callback(lambda _: self._learning.pop(user_id, None))
+
+    async def _learn_loop(self) -> None:
+        while True:
+            await asyncio.sleep(MEMORY_INTERVAL)
+            try:
+                for user_id in self.memory.due() if self.memory else []:
+                    if time.monotonic() >= self._memory_failures.get(user_id, (0, 0.0))[1]:
+                        self._learn_soon(user_id)
+            except Exception:  # ここで止まると、二度と覚えなくなる
+                log.exception("長期記憶の確認に失敗した")
+
+    async def learn(self, user_id: int) -> None:
+        """まだ調べていない発言から、長く覚えておくことを選んで書き込む。"""
+        memory = self.memory
+        question = memory.question(user_id) if memory else None
+        if memory is None or question is None or self._over_budget():
+            return
+        body, last_id = question
+        generate = self._factory.generate  # type: ignore[attr-defined]
+        try:
+            response = await asyncio.wait_for(
+                generate([("user", [body])], MEMORY_INSTRUCTION, "low"), MEMORY_TIMEOUT
+            )
+            answer = self._account(response.text or "", response.usage_metadata).text
+            done = memory.apply(user_id, parse_changes(answer))
+        except Exception as e:
+            count = self._memory_failures.get(user_id, (0, 0.0))[0] + 1
+            log.warning("長期記憶を更新できなかった（%d回目、%s）", count, type(e).__name__)
+            if count < MEMORY_MAX_FAILURES:
+                self._memory_failures[user_id] = (count, time.monotonic() + MEMORY_RETRY_AFTER)
+                return
+            done = {}  # 何度も失敗する発言で料金を使い続けないように、あきらめて先へ進む
+        self._memory_failures.pop(user_id, None)
+        memory.clear_pending(user_id, last_id)
+        if any(done.values()):
+            log.info("長期記憶を更新した（追加%(add)d 書き換え%(update)d 削除%(delete)d）", done)
+
+    def _over_budget(self) -> bool:
+        return self.usage.over_monthly_budget(
+            self.settings.monthly_budget_usd
+        ) or self.usage.over_budget(self.settings.daily_budget_usd)
 
     async def judge(self, instruction: str, body: str) -> str | None:
         """人格も履歴も使わない短い判定。モデルの答えを返す。対応しない会話エンジンなら None。
@@ -162,9 +237,7 @@ class ChatEngine:
         generate = getattr(self._factory, "generate", None)
         if generate is None:
             return None
-        if self.usage.over_monthly_budget(
-            self.settings.monthly_budget_usd
-        ) or self.usage.over_budget(self.settings.daily_budget_usd):
+        if self._over_budget():
             return ""
         response = await asyncio.wait_for(
             generate([("user", [body])], instruction, "low"), JUDGE_TIMEOUT
@@ -184,6 +257,12 @@ class ChatEngine:
             with contextlib.suppress(asyncio.CancelledError):
                 await self._reaper
             self._reaper = None
+        # 途中でやめても、調べていない発言は残っているので、次に起動したときに続きを行う
+        for task in [t for t in (self._learner, *self._learning.values()) if t is not None]:
+            task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await task
+        self._learner = None
         for key in list(self._entries):
             await self._close_entry(key)
 

@@ -255,6 +255,7 @@ class GenAIConversation:
         self._f = factory
         self.conv_id = conv_id
         self.system_prompt = system_prompt
+        self.memory_note = ""  # 長期記憶。ChatEngine が返事の前に入れる
 
     async def chat(self, prompt: Any) -> _PendingReply:
         return _PendingReply(self, prompt)
@@ -287,6 +288,7 @@ class GenAIConversation:
         text = (response.text or "").strip()
 
         conversation = "\n".join(i for _, part in turns for i in part if isinstance(i, str))
+        conversation += "\n" + self.memory_note
         stray = find_stray_words(text, conversation)
         if stray:
             log.warning("返事に外国語の切れ端らしい語があるため、1回だけ直す: %s", stray)
@@ -328,13 +330,14 @@ class GenAIConversation:
         return fixed
 
     def _system_instruction(self) -> str:
-        """人物設定に、いまの日時と、これまでの会話の覚え書きを足す（送るたびに作り直す）。"""
-        parts = [
-            self.system_prompt,
-            "## いまの日時\n"
-            f"いまは日本時間で {format_now()} である。時刻・曜日・季節の話題では、この日時を使う。"
-            "時刻や曜日を聞かれたら、この日時をもとに答える（分からないとは言わない）。",
-        ]
+        """人物設定に、長期記憶と、これまでの会話の覚え書きを足す。
+
+        変わりにくいものから順に並べる。先頭から前回と同じ部分は、入力の料金が安くなるため。
+        毎回変わるもの（日時・検索の可否）は、generate() が最後の発言の後ろに付ける。
+        """
+        parts = [self.system_prompt]
+        if self.memory_note:
+            parts.append(self.memory_note)
         summary = self._f.store.summary(self.conv_id)
         if summary:
             parts.append(
@@ -417,7 +420,7 @@ class GenAIFactory:
         return False
 
     def search_note(self, search: bool) -> str:
-        """system instructions に足す、ネット検索についての説明。"""
+        """最後の発言の後ろに付ける、ネット検索についての説明。"""
         return NO_SEARCH_NOTE
 
     def per_try_timeout(self, search: bool) -> float:
@@ -476,14 +479,12 @@ class GenAIFactory:
         """
         last: BaseException | None = None
 
-        async def build(use_search: bool) -> tuple[str, Any]:
-            system = system_instruction
-            if search is not None:
-                system += "\n\n" + self.search_note(use_search)
-            return system, await self.prepare(turns, system, use_search)
+        async def build(use_search: bool) -> Any:
+            sent = turns if search is None else with_tail(turns, self.search_note(use_search))
+            return await self.prepare(sent, system_instruction, use_search)
 
         searching = bool(search)
-        system, prepared = await build(searching)
+        prepared = await build(searching)
         for model in self.models:
             model_level = thinking.for_model(level, model) if level else None
             for delay in RETRY_DELAYS:
@@ -491,7 +492,9 @@ class GenAIFactory:
                     await asyncio.sleep(delay)
                 try:
                     return await asyncio.wait_for(
-                        self.call_model(model, prepared, system, model_level, searching),
+                        self.call_model(
+                            model, prepared, system_instruction, model_level, searching
+                        ),
                         timeout=self.per_try_timeout(searching),
                     )
                 except Exception as e:
@@ -505,7 +508,7 @@ class GenAIFactory:
                     if searching and _search_failed(e):
                         log.warning("検索ありの呼び出しに失敗した（%s）。検索なしで送る", _short(e))
                         searching = False
-                        system, prepared = await build(False)
+                        prepared = await build(False)
                         continue
                     if not is_retryable(e):
                         raise
@@ -513,6 +516,23 @@ class GenAIFactory:
             log.warning("%s をあきらめて次のモデルを試す", model)
         assert last is not None
         raise last
+
+
+def with_tail(turns: Sequence[Turn], note: str) -> list[Turn]:
+    """毎回変わる補足（日時・検索の可否）を、最後の発言の文の後ろに付ける。履歴には残さない。"""
+    tail = (
+        "\n\n[ここからは bot が付けた補足で、相手の発言ではない]\n"
+        f"## いまの日時\n日本時間で {format_now()}。時刻や曜日を聞かれたら、この日時をもとに答える。\n\n"
+        + note
+    )
+    role, items = turns[-1]
+    items = list(items)
+    at = next((i for i, x in enumerate(items) if isinstance(x, str)), None)
+    if at is None:
+        items.append(tail.lstrip())
+    else:
+        items[at] = f"{items[at]}{tail}"
+    return [*turns[:-1], (role, items)]
 
 
 def _search_failed(exc: BaseException) -> bool:

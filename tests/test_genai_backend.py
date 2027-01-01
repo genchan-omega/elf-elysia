@@ -68,7 +68,9 @@ def test_history_and_media(settings):
         sent = models.calls[0].contents[-1]
         assert sent.parts[1].inline_data.mime_type == "image/png"
         system = models.calls[0].config.system_instruction
-        assert system.startswith("あなたは妖精エリ") and "## いまの日時" in system
+        # 毎回変わる日時は、料金が安くなる先頭側に置かず、最後の発言の後ろに付ける
+        assert system == "あなたは妖精エリ"
+        assert "## いまの日時" in str(models.calls[0].contents[-1])
 
         r2 = await conv.chat("さっきの画像どうだった？")
         assert await r2.text() == "返事2"
